@@ -247,3 +247,89 @@ After both defects discovered in Section 4 were fixed upstream (`AFK-surf/beamc`
   - Remains #1 on `kv_cluster` and `gateway_mesh` 4a under **every** load regime (`2.30–3.07× BEAM`, `2.15–3.57× BEAM`) with `<10 MB` cluster RSS and `56–89 KB` stripped binaries.
   - **Honest finding to investigate**: On V2a (`pvg-office-1`, load ~12–13), Pion's `raft_log` throughput dropped to `41.5k ops/s` (`0.67× BEAM`, `0.47× Go`, vs V1's `99.9k` / `1.40× BEAM` / `0.70× Go`), while under heavy load V2b it stayed ahead of BEAM (`1.21× BEAM`, `0.76× Go`). Worth checking whether `TCP_NODELAY` splitting small per-op writes in `raft_log` (without user-space write coalescing) increased syscall overhead at moderate load.
 
+---
+
+## 7. V3 Rerun: `beamc 5a4e19eb` (#445/#448/#451) + `pion c6c6dd79` (#402–#404)
+
+On 2026-12-05 (21:07–21:18 UTC), we rebuilt both compilers from latest `main` and executed **two complete 4-runtime V3 runs** on identical 16-thread AMD Ryzen 7 PRO 8845HS hosts (each run = 4 scenarios × 3 alternating rounds + 3 alternating rounds of 4b HoL = 60 runs; **120/120 cluster runs passed with 0 errors**):
+
+- **Toolchains**:
+  - `Elixir-on-BEAM`: OTP 29.1.2 (`erts-17.1.1`) + Elixir 1.18.3 (unchanged)
+  - `Go`: `go1.24.4 linux/amd64` (unchanged anchor)
+  - `beamc`: `4748c7b8` → **`5a4e19eb`** (adds **PR #445** oversubscribed burst wake compression + `steal_from` 16-slot zero-alloc fast path, **PR #448** `--link-extra` gated `emit_cabi_wrappers` + `prune_unreachable_functions`, **PR #451** `prim_inet` `BatchOwner` batched owner wakeups + bounded 4×16KiB TCP `pump_read` + 16 KiB `sendmsg` vectorized `pump_write_tcp`)
+  - `pion`: `7b820308` → **`c6c6dd79`** (3-stage self-hosted `pionc2`, 696/696 core unit tests passed; adds **PR #402** QBE ≤8 B scalar struct/tuple register packing + #403 + #404)
+- **Datasets & Host Load**:
+  - **V3a (`pvg-office-2`, moderate load `7.0 → 15.3`)**: directly comparable to V1 (`load ~9.2`) and V2a (`load 11.6–13.7`); raw logs in `docs/raw/results_full_v3_pvg2_5a4e19eb.jsonl`, `docs/raw/results_gw_hol_v3_pvg2_5a4e19eb.jsonl`, `docs/raw/host_v3_pvg2_5a4e19eb.log`.
+  - **V3b (`pvg-office-1`, heavy 2×–2.5× oversubscribed load `27.0 → 39.1`)**: directly comparable to V2b (`load 17.7–32.2`) to stress-test PR #445 oversubscribed wake compression; raw logs in `docs/raw/results_full_v3_pvg1_5a4e19eb.jsonl`, `docs/raw/results_gw_hol_v3_pvg1_5a4e19eb.jsonl`, `docs/raw/host_v3_pvg1_5a4e19eb.log`.
+
+![V3 beamc vs BEAM Evolution](charts/07_v3_beamc_evolution.png)
+
+![V3 Four-Runtime Overview](charts/08_v3_four_runtime_overview.png)
+
+### 7.1 Binary Size & Correctness Verification
+- **Zero errors across all 120 runs** (including 6/6 `beamc` `raft_log` runs preserving full `STATE 55000 ... f1=[STATE ...] f2=[STATE ...]`, `idx_contiguous: true`).
+- **PR #448 binary size note**: `netbench` standalone builds do not pass `--link-extra` (so `emit_cabi_wrappers` was already disabled and `prune_unreachable_functions` already pruned 1,931 functions). Stripped ELF sizes therefore remained **`19.16–19.19 MB`** (vs `19.15–19.18 MB` in V2, `+8 KB`; `libbeamrt.a` `64.03 MB`). Pion stripped binaries remained **`56.4–89.1 KB`** (`libpionrt.a` `61.5 KB`).
+
+### 7.2 V3a Results (`pvg-office-2`, moderate load `7.0–15.3`, 3-round medians)
+
+| Scenario | Runtime | Throughput Median `[min..max]` | vs BEAM (V1→V2a→V3a) | vs Go | P50 / P99 / P99.9 | Cluster RSS | Cold Boot |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **1. KV** (`load 7.0–8.3`) | BEAM | 61,493 `[60.6k..94.7k]` req/s | 1.00× | 0.46× | 3.48 / 13.97 / 18.79 ms | 186.1 MB | 1,402 ms |
+| | **beamc** | **106,950** `[35.1k..142.2k]` req/s | 1.25→1.28→**1.74×** | **0.80×** | 1.98 / **8.57 / 11.63 ms** | 62.1 MB | 44.0 ms |
+| | Go 1.24 | 133,938 `[109.4k..183.9k]` req/s | 1.95→1.73→2.18× | 1.00× | 1.50 / 7.04 / 27.00 ms | 37.8 MB | 22.4 ms |
+| | **Pion** | **236,537** `[194.9k..237.4k]` req/s | 3.07→2.30→**3.85×** | **1.77×** | **0.97 / 4.18 / 7.39 ms** | **9.2 MB** | **22.7 ms** |
+| **2. Pub/Sub** (`load 8.3–11.1`) | BEAM | 902,620 `[775k..923k]` msg/s | 1.00× | 0.63× | 4.55 / 32.29 (rem) / 45.91 ms | 159.0 MB | 302.7 ms |
+| | **beamc** | **912,118** `[800k..1.14M]` msg/s | 1.08→0.87→**1.01×** | 0.64× | 3.49 / **18.32 (rem) / 22.40 ms** | 68.5 MB | 32.8 ms |
+| | **Go 1.24** | **1,429,839** `[1.29M..1.71M]` msg/s | 1.58→1.52→1.58× | 1.00× | 4.07 / 31.04 (rem) / 42.72 ms | 149.7 MB | 22.5 ms |
+| | Pion | 290,659 `[231k..448k]` msg/s | 0.46→0.40→0.32× | 0.20× | **1.54** / 154.64 (rem) / 160.16 ms | **6.9 MB** | **22.3 ms** |
+| **3. Raft** (`load 11.1–14.1`) | BEAM | 67,838 `[63.3k..71.3k]` ops/s | 1.00× | 0.50× | 0.70 / 5.98 / 20.69 ms | 164.9 MB | 408.9 ms |
+| | beamc | 57,599 `[50.7k..63.1k]` ops/s | 0.86→0.91→0.85× | 0.43× | 0.84 / 4.99 / 12.27 ms | 94.3 MB | 56.1 ms |
+| | **Go 1.24** | **135,478** `[111.4k..138.8k]` ops/s | 2.00→1.41→2.00× | 1.00× | **0.39 / 2.08 / 3.66 ms** | 52.4 MB | **22.2 ms** |
+| | Pion | 44,366 `[42.4k..51.8k]` ops/s | 1.40→0.67→0.65× | 0.33× | 1.22 / 4.09 / 5.02 ms | **31.6 MB** | 22.4 ms |
+| **4a. Gateway** (`load 14.1–14.7`) | BEAM | 57,752 `[51.2k..62.4k]` req/s | 1.00× | 0.62× | 1.84 / 7.39 / 11.87 ms | 176.6 MB | 320.6 ms |
+| | **beamc** | **73,981** `[64.4k..77.0k]` req/s | 1.41→0.96→**1.28×** | **0.79×** | 1.40 / **6.65 / 9.95 ms** | 57.9 MB | 46.4 ms |
+| | Go 1.24 | 93,414 `[82.5k..95.1k]` req/s | 1.60→1.71→1.62× | 1.00× | 1.13 / 4.93 / 7.92 ms | 34.9 MB | **22.1 ms** |
+| | **Pion** | **125,708** `[121.2k..140.1k]` req/s | 3.57→2.15→2.18× | **1.35×** | **0.73 / 4.44 / 7.78 ms** | **8.1 MB** | 22.6 ms |
+| **4b. HoL** (`load 14.7–15.3`, 3r) | BEAM | 13,766 req/s | 1.00× | 0.68× | Fast 4.78 / **14.96 / 21.12 ms** | 173.3 MB | — |
+| | **beamc** | 13,596 req/s | 0.99× | 0.67× | Fast **3.91** / 17.97 / 25.30 ms | 55.6 MB | — |
+| | **Go 1.24** | **20,351** req/s | 1.48× | 1.00× | Fast 4.66 / 20.23 / 31.32 ms | 25.1 MB | — |
+| | Pion | 14,303 req/s | 1.04× | 0.70× | Fast 6.48 / 31.50 / 36.83 ms | **8.0 MB** | — |
+
+### 7.3 V3b Results (`pvg-office-1`, heavy 2×–2.5× oversubscribed load `27.0–39.1`, 3-round medians)
+
+| Scenario | Runtime | Throughput Median `[min..max]` | vs BEAM (V2b→V3b) | vs Go | P50 / P99 / P99.9 | Cluster RSS | Cold Boot |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **1. KV** (`load 27.0–35.3`) | BEAM | 17,271 `[13.5k..59.5k]` req/s | 1.00× | 0.19× | 13.10 / 42.42 / 63.01 ms | 190.6 MB | 2,688 ms |
+| | **beamc** | **40,501** `[21.1k..81.5k]` req/s | 0.85→**2.35×** | 0.43× | 5.03 / **24.09 / 41.42 ms** | 62.4 MB | 44.2 ms |
+| | Go 1.24 | 93,291 `[29.5k..121.0k]` req/s | 1.55→5.40× | 1.00× | 2.21 / **12.10 / 20.42 ms** | 38.8 MB | **24.9 ms** |
+| | **Pion** | **116,765** `[41.1k..193.2k]` req/s | 2.89→**6.76×** | **1.25×** | **1.00** / 21.67 / 35.99 ms | **8.9 MB** | 32.9 ms |
+| **2. Pub/Sub** (`load 35.3–38.6`) | BEAM | 384,405 `[278k..451k]` msg/s | 1.00× | 0.39× | 10.67 / **49.82 (rem)** / 62.86 ms | 162.8 MB | 2,506 ms |
+| | **beamc** | **412,411** `[277k..420k]` msg/s | 0.93→**1.07×** | 0.42× | 14.33 / **66.84 (rem)** (V2b 89.4) / 79.67 ms | 73.3 MB | 85.2 ms |
+| | **Go 1.24** | **990,583** `[691k..991k]` msg/s | 2.13→2.58× | 1.00× | 12.67 / 76.23 (rem) / 93.12 ms | 171.5 MB | 61.6 ms |
+| | Pion | 157,796 `[150k..172k]` msg/s | 0.43→0.41× | 0.16× | **8.86** / 318.26 (rem) / 327.76 ms | **7.9 MB** | **27.0 ms** |
+| **3. Raft** (`load 38.6–39.1`) | BEAM | 19,148 `[17.6k..21.3k]` ops/s | 1.00× | 0.69× | 2.98 / 11.21 / 18.53 ms | 158.2 MB | 2,545 ms |
+| | beamc | 11,274 `[10.3k..18.7k]` ops/s | 0.96→0.59× | 0.41× | 4.82 / 16.93 / 23.99 ms | 93.6 MB | 130.2 ms |
+| | **Go 1.24** | **27,576** `[17.6k..30.0k]` ops/s | 1.60→1.44× | 1.00× | **1.94 / 8.87 / 15.48 ms** | 52.2 MB | 40.5 ms |
+| | Pion | 17,607 `[13.1k..36.7k]` ops/s | 1.21→0.92× | 0.64× | 2.96 / 13.08 / 22.81 ms | **32.6 MB** | **24.4 ms** |
+| **4a. Gateway** (`load 36.2–39.1`) | BEAM | 16,459 `[12.3k..18.7k]` req/s | 1.00× | 0.60× | 6.65 / 26.29 / 43.49 ms | 180.6 MB | 641 ms |
+| | **beamc** | **18,615** `[17.8k..19.3k]` req/s | 1.06→**1.13×** | 0.67× | 6.23 / **17.78 / 25.62 ms** | 59.5 MB | 64.9 ms |
+| | Go 1.24 | 27,660 `[24.2k..27.9k]` req/s | 1.22→1.68× | 1.00× | 3.84 / 15.87 / 21.31 ms | 35.9 MB | 23.4 ms |
+| | **Pion** | **44,360** `[42.9k..51.0k]` req/s | 2.75→2.70× | **1.60×** | **2.35 / 9.93 / 13.29 ms** | **7.8 MB** | **23.0 ms** |
+| **4b. HoL** (`load 33.4–36.2`, 3r) | BEAM | 6,353 req/s | 1.00× | 0.69× | Fast 15.19 / 48.54 / 61.91 ms | 177.2 MB | — |
+| | **beamc** | **6,987** req/s | 0.90→**1.10×** | 0.76× | Fast 13.22 / 44.18 / 62.20 ms | 57.1 MB | — |
+| | Go 1.24 | 9,171 req/s | 1.24→1.44× | 1.00× | Fast 11.20 / **38.48 / 54.82 ms** | 26.3 MB | — |
+| | **Pion** | **9,520** req/s | 1.31→1.50× | 1.04× | Fast **8.24** / 49.84 / 71.78 ms | **8.0 MB** | — |
+
+### 7.4 Key Findings from V3a + V3b
+1. **PR #451 (`prim_inet` batched owner wakeups + 4×16KiB `pump_read` + `sendmsg` `pump_write_tcp`) delivered broad real-cluster wins on `beamc`**:
+   - **`kv_cluster`**: jumped to **`1.74× BEAM`** (`0.80× Go`; clean Round 1 hit an all-time record **`142.2k req/s`**, `1.50× BEAM`, P99 `5.85 ms`) in V3a, and **`2.35× BEAM`** (up from `0.85×` in V2b, P99 `-43.2%`) in V3b!
+   - **`gateway_mesh` (4a)**: rebounded strongly from V2a's `0.96×` to **`1.28× BEAM`** (`74.0k req/s`, all-time record for `beamc`, beating BEAM in 3/3 rounds on both throughput and P99/P99.9) in V3a, and **`1.13× BEAM`** (P99 `-32.4%`, P99.9 `-41.1%`) in V3b!
+   - **`pubsub_mesh`**: rebounded from V2a's `0.87×` back to **`1.01× BEAM`** with the **lowest remote P99 in the field (`18.32 ms`, `-43%` vs BEAM, `-41%` vs Go)** in V3a.
+2. **PR #445 (oversubscribed burst wake compression) measurably repaired V2b's Pub/Sub tail regression**:
+   - Under even heavier oversubscription in V3b (`load 35.3–38.6` vs V2b's `24.5`), `beamc` `pubsub_mesh` throughput flipped from `0.93× → 1.07× BEAM`, and cross-node remote P99 dropped from **`89.38 ms` (`1.83× BEAM`) → `66.84 ms` (`1.34× BEAM`)**, tightly clustered (`[63.5..69.8] ms`, beating Go's `76.23 ms` and avoiding BEAM's `103.6 ms` worst-round spike).
+3. **Honest remaining gap on `beamc`**:
+   - **`raft_log`** (single-leader small-frame request-reply): stayed at `0.85× BEAM` (`57.6k` vs `67.8k`, though P99 `4.99 ms` beats BEAM `5.98 ms`) in V3a, and slipped to **`0.59× BEAM`** (`11.3k [10.3k..18.7k]` vs BEAM `19.1k`, P99 `16.93 ms` vs `11.21 ms`) under extreme `load ~39` oversubscription in V3b (r1/r2 hit `10.3k–11.3k` while r3 recovered to `18.65k`).
+4. **`pion @ c6c6dd79` (PR #402–#404)**:
+   - Set an all-time `gateway_mesh` 4a record (**`125.7k [121.2k..140.1k] req/s`**, `2.18× BEAM` / `1.35× Go`, P50 `0.73 ms`, RSS `8.1 MB`) and stayed #1 in `kv_cluster` across both load regimes (`236.5k` / `116.8k`, `<10 MB` RSS). Single-reactor `pubsub_mesh` P99 (`154.6 ms` / `318.3 ms`) and `raft_log` small-frame throughput (`0.65×` / `0.92× BEAM`) remain unchanged structural limits in the current Pion benchmark implementation.
+
+

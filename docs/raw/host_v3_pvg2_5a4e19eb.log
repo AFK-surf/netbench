@@ -1,0 +1,25 @@
+=== V3 FULL BENCHMARK on pvg-office-2 (2026-12-05T21:15:35Z) ===
+station
+Linux station 6.12.118+deb13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.12.118-1 (2026-11-20) x86_64 GNU/Linux
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 PRO 8845HS w/ Radeon 780M Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+NUMA node0 CPU(s):                       0-15
+ 21:15:35 up 4 days, 19:42,  0 users,  load average: 7.04, 9.27, 9.09
+OTP 29 (erts 17.1.1)
+go version go1.24.4 linux/amd64
+ERL_BIN=/home/monoid/.cache/shelf/otp-29.1.2/erlang/bin/erl ELIXIR_EBIN=/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/elixir/ebin
+beamc_commit=5a4e19eb53ea99eb31be46b582f85aadd49dfaa5
+pion_commit=c6c6dd79a7cb2bb7a076c2c2162c37c8d74704ed
+pion_commit=c6c6dd79a7cb2bb7a076c2c2162c37c8d74704ed
+SCENARIO_START kv_cluster 21:15:35Z  21:15:35 up 4 days, 19:42,  0 users,  load average: 7.04, 9.27, 9.09
+SCENARIO_END kv_cluster 21:15:56Z  21:15:56 up 4 days, 19:42,  0 users,  load average: 8.27, 9.39, 9.13
+SCENARIO_START pubsub_mesh 21:15:56Z  21:15:56 up 4 days, 19:42,  0 users,  load average: 8.27, 9.39, 9.13
+SCENARIO_END pubsub_mesh 21:16:10Z  21:16:10 up 4 days, 19:42,  0 users,  load average: 11.05, 9.96, 9.32
+SCENARIO_START raft_log 21:16:10Z  21:16:10 up 4 days, 19:42,  0 users,  load average: 11.05, 9.96, 9.32
+SCENARIO_END raft_log 21:16:26Z  21:16:26 up 4 days, 19:42,  0 users,  load average: 14.07, 10.72, 9.58
+SCENARIO_START gateway_mesh 21:16:26Z  21:16:26 up 4 days, 19:42,  0 users,  load average: 14.07, 10.72, 9.58
+SCENARIO_END gateway_mesh 21:16:37Z  21:16:37 up 4 days, 19:43,  0 users,  load average: 14.74, 10.97, 9.68
+SCENARIO_START gateway_mesh_hol 21:16:37Z  21:16:37 up 4 days, 19:43,  0 users,  load average: 14.74, 10.97, 9.68
+SCENARIO_END gateway_mesh_hol 21:16:47Z  21:16:47 up 4 days, 19:43,  0 users,  load average: 15.27, 11.22, 9.77
