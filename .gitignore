@@ -1,0 +1,13 @@
+harness/bench_kv
+harness/bench_pubsub
+harness/bench_raft
+harness/bench_gateway
+harness/rss_wrap
+impl/go/bin/
+impl/pion/bin/
+impl/elixir/ebin/
+impl/elixir/bin_aot/
+impl/elixir/.beamc-cache/
+/results_*.jsonl
+*.tmp
+__pycache__/

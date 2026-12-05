@@ -1,0 +1,7 @@
+[package]
+name = "gateway_mesh"
+version = "0.1.0"
+
+[dependencies]
+net = { path = "../std/net" }
+json = { path = "../std/json" }

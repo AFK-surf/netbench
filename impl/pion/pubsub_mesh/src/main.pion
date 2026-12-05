@@ -1,0 +1,328 @@
+import "net"
+
+fn parse_int(s : String) -> Int {
+  let mut v = 0
+  let mut i = 0
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    if c >= 48 && c <= 57 {
+      v = v * 10 + (c - 48)
+    }
+    i = i + 1
+  }
+  v
+}
+
+fn find_char(s : String, start : Int, ch : Int) -> Int {
+  let mut i = start
+  let n = s.length()
+  while i < n {
+    if s.code_unit_at(i) == ch {
+      return i
+    }
+    i = i + 1
+  }
+  -1
+}
+
+fn trim_cr(s : String) -> String {
+  let n = s.length()
+  if n > 0 && s.code_unit_at(n - 1) == 13 {
+    s.slice(0, n - 1)
+  } else {
+    s
+  }
+}
+
+fn write_ready(w : World, path : String) -> Unit {
+  if path.length() > 0 {
+    let _ = fs_write(w, path, "READY\n")
+  }
+}
+
+struct PConn {
+  fd : Int
+  inbuf : StringBuilder
+  out : net::WriteQueue
+  mut writing : Bool
+  mut is_mesh : Bool
+}
+
+fn pconn_slot(conns : Array[Option[PConn]], fd : Int) -> Option[PConn] {
+  if fd < 0 || fd >= conns.length() {
+    None
+  } else {
+    conns[fd]
+  }
+}
+
+fn pconn_set(conns : Array[Option[PConn]], fd : Int, v : Option[PConn]) -> Unit {
+  while conns.length() <= fd {
+    conns.push(None)
+  }
+  conns[fd] = v
+}
+
+fn pconn_flush(w : World, p : net::Poller, c : PConn) -> Bool {
+  let r = net::wq_flush(w, c.fd, c.out)
+  if r < 0 {
+    return false
+  }
+  let want_w = r == 0
+  if want_w != c.writing {
+    c.writing = want_w
+    let _ = net::poller_mod(w, p, c.fd, net::interest(true, want_w))
+  }
+  true
+}
+
+fn connect_retry(w : World, port : Int) -> Int {
+  let mut tries = 0
+  while tries < 200 {
+    let fd = tcp_connect(w, "127.0.0.1", port)
+    if fd >= 0 {
+      return fd
+    }
+    sleep_ms(w, 10)
+    tries = tries + 1
+  }
+  -1
+}
+
+// Single-broker multi-worker architecture:
+// To maximize throughput and avoid cross-thread wakeups for local delivery while
+// still utilizing multi-core across the 3-node cluster, each broker runs an epoll
+// core handling client + incoming mesh sockets, plus 2 dedicated outbound mesh
+// sender threads (matching Go's peer sender goroutines and Elixir's peer sender processes).
+fn peer_sender_thread(w : World, port : Int, ch : Channel[String], stop : AtomicInt, ok_ch : Channel[Int]) -> Unit {
+  let fd = connect_retry(w, port)
+  if fd < 0 {
+    let _ = ok_ch.send(-1)
+    return
+  }
+  let _ = ok_ch.send(1)
+  while stop.load() == 0 {
+    match ch.recv() {
+      Some(first) => {
+        if first == "" {
+          break
+        }
+        let sb = StringBuilder::with_capacity(2048)
+        sb.write_string(first)
+        let mut batched = 0
+        while batched < 63 {
+          match ch.try_recv() {
+            Ok(Some(more)) => {
+              if more == "" {
+                break
+              }
+              sb.write_string(more)
+              batched = batched + 1
+            }
+            _ => break
+          }
+        }
+        let payload = sb.to_string()
+        if tcp_write(w, fd, payload) < 0 {
+          break
+        }
+      }
+      None => break
+    }
+  }
+  tcp_close(w, fd)
+}
+
+fn deliver_local(
+  w : World,
+  poller : net::Poller,
+  conns : Array[Option[PConn]],
+  topics : Map[String, Array[Int]],
+  topic : String,
+  msg : String,
+) -> Unit {
+  match topics.get(topic) {
+    Some(fds) => {
+      let mut i = 0
+      while i < fds.length() {
+        let sfd = fds[i]
+        match pconn_slot(conns, sfd) {
+          Some(sc) => {
+            net::wq_push(sc.out, msg)
+            let _ = pconn_flush(w, poller, sc)
+          }
+          None => ()
+        }
+        i = i + 1
+      }
+    }
+    None => ()
+  }
+}
+
+pub fn main(world : World) -> Int {
+  let args = world_args(world)
+  if args.length() < 8 {
+    io_eprintln(world, "usage: pubsub_mesh <node_id> <client_port> <mesh_port> <workers> <ready> <peer1> <peer2>")
+    return 2
+  }
+  let client_port = parse_int(args[2])
+  let mesh_port = parse_int(args[3])
+  let ready = args[5]
+  let peer1 = parse_int(args[6])
+  let peer2 = parse_int(args[7])
+
+  let mlfd = tcp_listen_reuse(world, "127.0.0.1", mesh_port)
+  let clfd = tcp_listen_reuse(world, "127.0.0.1", client_port)
+  if mlfd < 0 || clfd < 0 {
+    io_eprintln(world, "pubsub listen failed")
+    return 1
+  }
+  let _ = tcp_set_nonblock(world, mlfd, true)
+  let _ = tcp_set_nonblock(world, clfd, true)
+
+  let poller = match net::poller_new(world) {
+    Ok(p) => p
+    Err(_) => return 1
+  }
+  let _ = net::poller_add(world, poller, mlfd, net::EV_READ)
+  let _ = net::poller_add(world, poller, clfd, net::EV_READ)
+
+  let p1_ch : Channel[String] = Channel::new(16384)
+  let p2_ch : Channel[String] = Channel::new(16384)
+  let ok_ch : Channel[Int] = Channel::new(2)
+  let stop = AtomicInt::new(0)
+
+  scope(world, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { peer_sender_thread(world, peer1, p1_ch, stop, ok_ch) })
+    spawn(s, fn() -> Unit { peer_sender_thread(world, peer2, p2_ch, stop, ok_ch) })
+
+    let _ = ok_ch.recv()
+    let _ = ok_ch.recv()
+    write_ready(world, ready)
+
+    let conns : Array[Option[PConn]] = []
+    let topics : Map[String, Array[Int]] = Map::new()
+
+    while stop.load() == 0 {
+      let n = net::poller_wait(world, poller, 50)
+      if n <= 0 {
+        continue
+      }
+      let mut i = 0
+      while i < n {
+        let fd = poller.fds[i]
+        let ev = poller.events[i]
+        if fd == mlfd || fd == clfd {
+          let is_m = fd == mlfd
+          while true {
+            let cfd = tcp_accept_nb(world, fd)
+            if cfd < 0 {
+              break
+            }
+            let _ = net::poller_add(world, poller, cfd, net::EV_READ)
+            pconn_set(
+              conns,
+              cfd,
+              Some(PConn::{ fd: cfd, inbuf: StringBuilder(), out: net::write_queue_new(), writing: false, is_mesh: is_m }),
+            )
+          }
+        } else {
+          match pconn_slot(conns, fd) {
+            Some(c) => {
+              let mut drop = false
+              if net::has_event(ev, net::EV_WRITE) {
+                if !pconn_flush(world, poller, c) {
+                  drop = true
+                }
+              }
+              if !drop && (net::has_event(ev, net::EV_READ) || net::has_event(ev, net::EV_ERR)) {
+                while true {
+                  let rn = tcp_read_nb(world, fd, c.inbuf, 16384)
+                  if rn > 0 {
+                    continue
+                  } else if net::is_again(rn) {
+                    break
+                  } else {
+                    drop = true
+                    break
+                  }
+                }
+                if c.inbuf.length() > 0 {
+                  let raw = c.inbuf.to_string()
+                  let mut pos = 0
+                  while true {
+                    let nl = find_char(raw, pos, 10)
+                    if nl < 0 {
+                      break
+                    }
+                    let line = trim_cr(raw.slice(pos, nl))
+                    pos = nl + 1
+                    if c.is_mesh {
+                      if line.starts_with("FWD ") {
+                        let rest = line.slice(4, line.length())
+                        let sp = find_char(rest, 0, 32)
+                        if sp > 0 {
+                          let topic = rest.slice(0, sp)
+                          deliver_local(world, poller, conns, topics, topic, "MSG " + rest + "\n")
+                        }
+                      }
+                    } else if line.starts_with("SUB ") {
+                      let topic = line.slice(4, line.length())
+                      match topics.get(topic) {
+                        Some(arr) => arr.push(fd)
+                        None => topics.set(topic, [fd])
+                      }
+                      net::wq_push(c.out, "SUBOK " + topic + "\n")
+                      let _ = pconn_flush(world, poller, c)
+                    } else if line.starts_with("PUB ") {
+                      let rest = line.slice(4, line.length())
+                      let sp1 = find_char(rest, 0, 32)
+                      if sp1 > 0 {
+                        let topic = rest.slice(0, sp1)
+                        let sp2 = find_char(rest, sp1 + 1, 32)
+                        if sp2 > 0 {
+                          let msg_id = rest.slice(sp1 + 1, sp2)
+                          deliver_local(world, poller, conns, topics, topic, "MSG " + rest + "\n")
+                          let fwd = "FWD " + rest + "\n"
+                          let _ = p1_ch.send(fwd)
+                          let _ = p2_ch.send(fwd)
+                          net::wq_push(c.out, "PUBOK " + msg_id + "\n")
+                          let _ = pconn_flush(world, poller, c)
+                        }
+                      }
+                    } else if line == "QUIT" {
+                      net::wq_push(c.out, "BYE\n")
+                      let _ = pconn_flush(world, poller, c)
+                      stop.store(1)
+                      let _ = p1_ch.send("")
+                      let _ = p2_ch.send("")
+                      break
+                    }
+                  }
+                  c.inbuf.reset()
+                  if pos < raw.length() {
+                    c.inbuf.write_string(raw.slice(pos, raw.length()))
+                  }
+                }
+              }
+              if drop {
+                let _ = net::poller_del(world, poller, fd)
+                tcp_close(world, fd)
+                pconn_set(conns, fd, None)
+              }
+            }
+            None => ()
+          }
+        }
+        i = i + 1
+      }
+    }
+    let _ = p1_ch.send("")
+    let _ = p2_ch.send("")
+  })
+  tcp_close(world, mlfd)
+  tcp_close(world, clfd)
+  net::poller_close(world, poller)
+  0
+}

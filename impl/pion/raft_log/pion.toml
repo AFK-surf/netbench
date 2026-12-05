@@ -1,0 +1,6 @@
+[package]
+name = "raft_log"
+version = "0.1.0"
+
+[dependencies]
+net = { path = "../std/net" }
