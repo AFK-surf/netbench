@@ -1,0 +1,50 @@
+=== BUILD METRICS v2 (2026-12-05T19:07:25Z) ===
+beamc_commit=5568ddd19b60287900fa5080f2bbc10801948775
+pion_commit=7b820308589b810d848eb57456d70fc6458b5e9e
+libpionrt_bytes=61476
+libbeamrt_bytes=63992440
+make: Entering directory '/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/harness'
+make: Nothing to be done for 'all'.
+make: Leaving directory '/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/harness'
+go_build_kv_cluster_ms=524 size=3310348 stripped=2179364
+go_build_pubsub_mesh_ms=236 size=3261388 stripped=2146596
+go_build_raft_log_ms=287 size=3294634 stripped=2171172
+go_build_gateway_mesh_ms=249 size=3850683 stripped=2543908
+pion_build_kv_cluster_ms=231 size=90064 stripped=72752
+pion_build_pubsub_mesh_ms=86 size=72240 stripped=56352
+pion_build_raft_log_ms=111 size=78872 stripped=64432
+pion_build_gateway_mesh_ms=158 size=107616 stripped=89136
+=ESOCK WARNING MSG==== 05-Dec-2026::19:10:43.208350 ===
+[UNIX-ESSIO] Failed open sctp dynamic library: libsctp.so.1
+elixir_compile_ms=887
+total 88
+drwxrwxr-x 1 monoid monoid   170 Dec  5 19:10 .
+drwxrwxr-x 1 monoid monoid    82 Dec  5 10:28 ..
+-rw-rw-r-- 1 monoid monoid 23708 Dec  5 19:10 Elixir.GatewayMesh.beam
+-rw-rw-r-- 1 monoid monoid 23340 Dec  5 19:10 Elixir.KvCluster.beam
+-rw-rw-r-- 1 monoid monoid 12368 Dec  5 19:10 Elixir.PubsubMesh.beam
+-rw-rw-r-- 1 monoid monoid 21560 Dec  5 19:10 Elixir.RaftLog.beam
+beamc_build_kv_cluster_ms=4408 size=19181056 stripped=19181056
+beamc_build_pubsub_mesh_ms=4007 size=19152384 stripped=19152384
+beamc_build_raft_log_ms=3953 size=19176960 stripped=19176960
+beamc_build_gateway_mesh_ms=3786 size=19181056 stripped=19181056
+=== HOST & TOOLCHAINS ===
+Linux station 6.12.118+deb13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.12.118-1 (2026-11-20) x86_64 GNU/Linux
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 PRO 8845HS w/ Radeon 780M Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+NUMA node0 CPU(s):                       0-15
+ 19:11:00 up  2:33,  0 users,  load average: 11.57, 16.60, 18.20
+=ESOCK WARNING MSG==== 05-Dec-2026::19:11:01.027077 ===
+[UNIX-ESSIO] Failed open sctp dynamic library: libsctp.so.1
+OTP 29 (erts 17.1.1)
+=ESOCK WARNING MSG==== 05-Dec-2026::19:11:01.203947 ===
+[UNIX-ESSIO] Failed open sctp dynamic library: libsctp.so.1
+Erlang/OTP 29 [erts-17.1.1] [source] [64-bit] [smp:16:16] [ds:16:16:10] [async-threads:1] [jit:ns]
+
+Elixir 1.18.3 (compiled with Erlang/OTP 27)
+go version go1.24.4 linux/amd64
+pionc 0.1.0 (amd64_sysv, abi pionc-v0.40, self-hosted)
+beamc 0.1.0
+ 19:12:13 up  2:35,  0 users,  load average: 13.71, 15.97, 17.85
