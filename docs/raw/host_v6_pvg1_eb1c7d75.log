@@ -1,0 +1,37 @@
+=== V6 DUAL-REGIME BENCHMARK on pvg-office-1 (2026-12-06T22:08:26Z) ===
+station
+Linux station 6.12.118+deb13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.12.118-1 (2026-11-20) x86_64 GNU/Linux
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 PRO 8845HS w/ Radeon 780M Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+NUMA node0 CPU(s):                       0-15
+ 22:08:26 up  5:20,  0 users,  load average: 5.98, 13.19, 25.28
+=ESOCK WARNING MSG==== 06-Dec-2026::22:08:26.119404 ===
+[UNIX-ESSIO] Failed open sctp dynamic library: libsctp.so.1
+OTP 29 (erts 17.1.1)
+go version go1.24.4 linux/amd64
+beamc_sha=eb1c7d7515fe8c16e1248a885cdefdce4523ced9
+pion_sha=a18c1fe22b7e436d4ba18d96eb2aba6f75756809
+libbeamrt_bytes=65925950
+libpionrt_bytes=61476
+V6a_NORM_START kv_cluster 22:08:26Z 22:08:26 up  5:20,  0 users,  load average: 5.98, 13.19, 25.28
+V6a_NORM_END kv_cluster 22:08:40Z 22:08:40 up  5:20,  0 users,  load average: 7.80, 13.35, 25.21
+V6a_NORM_START pubsub_mesh 22:08:40Z 22:08:40 up  5:20,  0 users,  load average: 7.80, 13.35, 25.21
+V6a_NORM_END pubsub_mesh 22:08:49Z 22:08:49 up  5:20,  0 users,  load average: 7.83, 13.17, 25.02
+V6a_NORM_START raft_log 22:08:49Z 22:08:49 up  5:20,  0 users,  load average: 7.83, 13.17, 25.02
+V6a_NORM_END raft_log 22:09:00Z 22:09:00 up  5:20,  0 users,  load average: 8.15, 13.07, 24.86
+V6a_NORM_START gateway_mesh 22:09:00Z 22:09:00 up  5:20,  0 users,  load average: 8.15, 13.07, 24.86
+V6a_NORM_END gateway_mesh 22:09:10Z 22:09:10 up  5:20,  0 users,  load average: 7.58, 12.78, 24.64
+V6a_NORM_START gateway_mesh_hol 22:09:10Z 22:09:10 up  5:20,  0 users,  load average: 7.58, 12.78, 24.64
+V6a_NORM_END gateway_mesh_hol 22:09:20Z 22:09:20 up  5:20,  0 users,  load average: 8.79, 12.87, 24.54
+V6b_OVERSUB_START kv_cluster 22:09:20Z 22:09:20 up  5:21,  0 users,  load average: 8.79, 12.87, 24.54
+V6b_OVERSUB_END kv_cluster 22:10:47Z 22:10:47 up  5:22,  0 users,  load average: 16.30, 14.38, 24.00
+V6b_OVERSUB_START pubsub_mesh 22:10:47Z 22:10:47 up  5:22,  0 users,  load average: 16.30, 14.38, 24.00
+V6b_OVERSUB_END pubsub_mesh 22:11:13Z 22:11:13 up  5:22,  0 users,  load average: 14.80, 14.22, 23.69
+V6b_OVERSUB_START raft_log 22:11:13Z 22:11:13 up  5:22,  0 users,  load average: 14.80, 14.22, 23.69
+V6b_OVERSUB_END raft_log 22:11:54Z 22:11:54 up  5:23,  0 users,  load average: 19.41, 15.44, 23.70
+V6b_OVERSUB_START gateway_mesh 22:11:54Z 22:11:54 up  5:23,  0 users,  load average: 19.41, 15.44, 23.70
+V6b_OVERSUB_END gateway_mesh 22:12:28Z 22:12:28 up  5:24,  0 users,  load average: 17.64, 15.39, 23.37
+V6b_OVERSUB_START gateway_mesh_hol 22:12:28Z 22:12:28 up  5:24,  0 users,  load average: 17.64, 15.39, 23.37
+V6b_OVERSUB_END gateway_mesh_hol 22:12:59Z 22:12:59 up  5:24,  0 users,  load average: 18.18, 15.76, 23.24
