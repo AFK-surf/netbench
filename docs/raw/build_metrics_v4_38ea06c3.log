@@ -1,0 +1,113 @@
+=== BUILD METRICS v4 (2026-12-06T11:33:03Z) ===
+ 11:33:03 up 18:55,  0 users,  load average: 4.09, 7.10, 7.58
+beamc_commit=38ea06c301a610c239dc6a0a80fd6cbc86c021eb
+pion_commit=12cf4a3e95474b7c3f104521a345eee34f1e9b0e
+libbeamrt_bytes=64673656
+libpionrt_bytes=61476
+--- 1. Build C harnesses ---
+make: Entering directory '/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/harness'
+cc -O2 -Wall -Wextra -pthread -o bench_kv bench_kv.c
+In file included from bench_kv.c:1:
+bench_common.h:131:12: warning: ‘tcp_connect_nb’ defined but not used [-Wunused-function]
+  131 | static int tcp_connect_nb(const char *host, int port) {
+      |            ^~~~~~~~~~~~~~
+bench_common.h:63:13: warning: ‘crc32_init_table’ defined but not used [-Wunused-function]
+   63 | static void crc32_init_table(void) {
+      |             ^~~~~~~~~~~~~~~~
+cc -O2 -Wall -Wextra -pthread -o bench_pubsub bench_pubsub.c
+In file included from bench_pubsub.c:1:
+bench_common.h:131:12: warning: ‘tcp_connect_nb’ defined but not used [-Wunused-function]
+  131 | static int tcp_connect_nb(const char *host, int port) {
+      |            ^~~~~~~~~~~~~~
+bench_common.h:63:13: warning: ‘crc32_init_table’ defined but not used [-Wunused-function]
+   63 | static void crc32_init_table(void) {
+      |             ^~~~~~~~~~~~~~~~
+cc -O2 -Wall -Wextra -pthread -o bench_raft bench_raft.c
+In file included from bench_raft.c:1:
+bench_common.h:131:12: warning: ‘tcp_connect_nb’ defined but not used [-Wunused-function]
+  131 | static int tcp_connect_nb(const char *host, int port) {
+      |            ^~~~~~~~~~~~~~
+cc -O2 -Wall -Wextra -pthread -o bench_gateway bench_gateway.c
+In file included from bench_gateway.c:1:
+bench_common.h:131:12: warning: ‘tcp_connect_nb’ defined but not used [-Wunused-function]
+  131 | static int tcp_connect_nb(const char *host, int port) {
+      |            ^~~~~~~~~~~~~~
+bench_common.h:63:13: warning: ‘crc32_init_table’ defined but not used [-Wunused-function]
+   63 | static void crc32_init_table(void) {
+      |             ^~~~~~~~~~~~~~~~
+cc -O2 -Wall -Wextra -o rss_wrap rss_wrap.c
+make: Leaving directory '/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/harness'
+--- 2. Build Go binaries ---
+go_build_kv_cluster_ms=253 size=3310348 stripped=2179364
+go_build_pubsub_mesh_ms=188 size=3261388 stripped=2146596
+go_build_raft_log_ms=186 size=3294634 stripped=2171172
+go_build_gateway_mesh_ms=219 size=3850683 stripped=2543908
+--- 3. Build Pion (default PION_PIR=0) binaries ---
+pion_build_kv_cluster_ms=70 size=90064 stripped=72752
+pion_build_pubsub_mesh_ms=51 size=72240 stripped=56352
+pion_build_raft_log_ms=73 size=78872 stripped=64432
+pion_build_gateway_mesh_ms=71 size=107616 stripped=89136
+--- 3b. Build Pion (PION_PIR=1) binaries ---
+[pir] hits=19 fallbacks=7
+pion_pir_build_kv_cluster_ms=65 size=90064 stripped=72752
+[pir] hits=5 fallbacks=0
+pion_pir_build_pubsub_mesh_ms=53 size=72240 stripped=56352
+[pir] hits=11 fallbacks=0
+pion_pir_build_raft_log_ms=57 size=78872 stripped=64432
+[pir] hits=31 fallbacks=6
+pion_pir_build_gateway_mesh_ms=72 size=107560 stripped=89136
+PIR_BUILD_ALL_OK=1
+--- 4. Build Elixir .beam & beamc-AOT (fresh cache) ---
+=ESOCK WARNING MSG==== 06-Dec-2026::11:33:06.860466 ===
+[UNIX-ESSIO] Failed open sctp dynamic library: libsctp.so.1
+elixir_compile_ms=511
+total 88
+drwxrwxr-x 1 monoid monoid   170 Dec  6 11:33 .
+drwxr-xr-x 1 monoid monoid    68 Dec  6 11:33 ..
+-rw-rw-r-- 1 monoid monoid 23708 Dec  6 11:33 Elixir.GatewayMesh.beam
+-rw-rw-r-- 1 monoid monoid 23340 Dec  6 11:33 Elixir.KvCluster.beam
+-rw-rw-r-- 1 monoid monoid 12368 Dec  6 11:33 Elixir.PubsubMesh.beam
+-rw-rw-r-- 1 monoid monoid 21560 Dec  6 11:33 Elixir.RaftLog.beam
+beamc: tree-shook 497 -> 372 modules (pruned 125), 23187 -> 21256 candidate functions (up to 1931 prunable)
+beamc: compiled 372 modules (pruned 1931 functions, 11613623 bytes .text, 155287 stack maps) for linux-x86_64
+beamc: wrote /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/kv_cluster (cas irc-per-function)
+beamc_build_kv_cluster_ms=3506 size=19103360 stripped=19103360
+beamc: tree-shook 497 -> 372 modules (pruned 125), 23171 -> 21240 candidate functions (up to 1931 prunable)
+beamc: compiled 372 modules (pruned 1931 functions, 11590717 bytes .text, 154939 stack maps) for linux-x86_64
+beamc: wrote /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/pubsub_mesh (cas irc-per-function)
+beamc_build_pubsub_mesh_ms=3270 size=19078784 stripped=19078784
+beamc: tree-shook 497 -> 372 modules (pruned 125), 23177 -> 21246 candidate functions (up to 1931 prunable)
+beamc: compiled 372 modules (pruned 1931 functions, 11611622 bytes .text, 155211 stack maps) for linux-x86_64
+beamc: wrote /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/raft_log (cas irc-per-function)
+beamc_build_raft_log_ms=3477 size=19103360 stripped=19103360
+beamc: tree-shook 497 -> 372 modules (pruned 125), 23193 -> 21262 candidate functions (up to 1931 prunable)
+beamc: compiled 372 modules (pruned 1931 functions, 11613564 bytes .text, 155267 stack maps) for linux-x86_64
+beamc: wrote /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/gateway_mesh (cas irc-per-function)
+beamc_build_gateway_mesh_ms=3444 size=19103360 stripped=19103360
+--- 5. Quick smoke check (beamc & pion) ---
+smoke kv_cluster/beamc:
+{"scenario": "kv_cluster", "conns": 64, "reqs": 10000, "gets": 7948, "puts": 2052, "errors": 0, "elapsed_s": 0.1097, "qps": 91139.1, "p50_us": 478.0, "p95_us": 1757.0, "p99_us": 2940.0, "p999_us": 8003.0, "max_us": 8365.0, "avg_us": 680.6, "digest": "661:65f6b1610a8cb2,668:52ccb9a5387668,671:3e5967a94472f8", "resp_hash": "7738bca269996778", "runtime": "beamc", "workers_per_node": 4, "cluster_boot_ms": 42.9, "node_rss_kb": {"shard0": 17584, "shard1": 17056, "shard2": 17168, "coord": 17620}, "total_rss_kb": 69428, "total_rss_mb": 67.8}
+smoke kv_cluster/pion:
+{"scenario": "kv_cluster", "conns": 64, "reqs": 10000, "gets": 7959, "puts": 2041, "errors": 0, "elapsed_s": 0.0718, "qps": 139194.0, "p50_us": 232.0, "p95_us": 1219.0, "p99_us": 4417.0, "p999_us": 7495.0, "max_us": 8941.0, "avg_us": 399.7, "digest": "661:d4e96a5489edf2,668:5f2ad9fe47ce50,671:8bc3b3aace23a2", "resp_hash": "2cb4c7ded194c055", "runtime": "pion", "workers_per_node": 4, "cluster_boot_ms": 22.3, "node_rss_kb": {"shard0": 2216, "shard1": 1988, "shard2": 2300, "coord": 2204}, "total_rss_kb": 8708, "total_rss_mb": 8.5}
+smoke pubsub_mesh/beamc:
+{"scenario": "pubsub_mesh", "subs": 180, "published": 1200, "delivered": 21600, "expected": 21600, "local": 7200, "remote": 14400, "errors": 0, "elapsed_s": 0.0558, "pub_per_s": 21488.6, "deliveries_per_s": 386794.4, "p50_us": 749.0, "p95_us": 15419.0, "p99_us": 19771.0, "p999_us": 24515.0, "max_us": 26623.0, "remote_p50_us": 895.0, "remote_p99_us": 20165.0, "xor_ok": true, "runtime": "beamc", "workers_per_node": 4, "cluster_boot_ms": 33.4, "node_rss_kb": {"broker0": 17696, "broker1": 18008, "broker2": 18548}, "total_rss_kb": 54252, "total_rss_mb": 52.98}
+smoke pubsub_mesh/pion:
+{"scenario": "pubsub_mesh", "subs": 180, "published": 1200, "delivered": 21600, "expected": 21600, "local": 7200, "remote": 14400, "errors": 0, "elapsed_s": 0.0607, "pub_per_s": 19766.9, "deliveries_per_s": 355803.6, "p50_us": 290.0, "p95_us": 3126.0, "p99_us": 4496.0, "p999_us": 8078.0, "max_us": 10137.0, "remote_p50_us": 396.0, "remote_p99_us": 4647.0, "xor_ok": true, "runtime": "pion", "workers_per_node": 4, "cluster_boot_ms": 23.0, "node_rss_kb": {"broker0": 2192, "broker1": 2144, "broker2": 1984}, "total_rss_kb": 6320, "total_rss_mb": 6.17}
+smoke raft_log/beamc:
+{"scenario": "raft_log", "conns": 32, "ops": 6000, "errors": 0, "elapsed_s": 0.1153, "ops_per_s": 52036.4, "p50_us": 471.0, "p95_us": 1419.0, "p99_us": 2765.0, "p999_us": 3973.0, "max_us": 5110.0, "avg_us": 603.4, "min_idx": 1001, "max_idx": 7000, "idx_contiguous": true, "stat": "STATE 7000 0000009c8fa083 f1=[STATE 7000 7000 0000009c8fa083] f2=[STATE 7000 7000 0000009c8fa083]", "runtime": "beamc", "workers_per_node": 4, "cluster_boot_ms": 43.1, "node_rss_kb": {"follower1": 18996, "follower2": 19000, "leader": 20500}, "total_rss_kb": 58496, "total_rss_mb": 57.12}
+smoke raft_log/pion:
+{"scenario": "raft_log", "conns": 32, "ops": 6000, "errors": 0, "elapsed_s": 0.0994, "ops_per_s": 60382.2, "p50_us": 499.0, "p95_us": 706.0, "p99_us": 1092.0, "p999_us": 1642.0, "max_us": 1808.0, "avg_us": 519.8, "min_idx": 1001, "max_idx": 7000, "idx_contiguous": true, "stat": "STATE 7000 00000067a7bfd7 f1=[STATE 7000 7000 00000067a7bfd7] f2=[STATE 7000 7000 00000067a7bfd7]", "runtime": "pion", "workers_per_node": 4, "cluster_boot_ms": 22.0, "node_rss_kb": {"follower1": 2960, "follower2": 3100, "leader": 3056}, "total_rss_kb": 9116, "total_rss_mb": 8.9}
+smoke gateway_mesh/beamc:
+{"scenario": "gateway_mesh", "conns": 32, "reqs": 3000, "fast_reqs": 2846, "heavy_reqs": 154, "errors": 0, "elapsed_s": 0.0569, "qps": 52746.5, "fast_p50_us": 400.0, "fast_p95_us": 1152.0, "fast_p99_us": 2373.0, "fast_p999_us": 3733.0, "fast_max_us": 4238.0, "heavy_p50_us": 1337.0, "heavy_p99_us": 4033.0, "heavy_max_us": 6777.0, "runtime": "beamc", "workers_per_node": 4, "cluster_boot_ms": 43.3, "node_rss_kb": {"auth": 16388, "backend0": 16064, "backend1": 16328, "gateway": 17344}, "total_rss_kb": 66124, "total_rss_mb": 64.57}
+smoke gateway_mesh/pion:
+{"scenario": "gateway_mesh", "conns": 32, "reqs": 3000, "fast_reqs": 2833, "heavy_reqs": 167, "errors": 0, "elapsed_s": 0.0327, "qps": 91730.8, "fast_p50_us": 206.0, "fast_p95_us": 806.0, "fast_p99_us": 1157.0, "fast_p999_us": 1609.0, "fast_max_us": 1762.0, "heavy_p50_us": 585.0, "heavy_p99_us": 1514.0, "heavy_max_us": 1751.0, "runtime": "pion", "workers_per_node": 4, "cluster_boot_ms": 22.5, "node_rss_kb": {"auth": 1992, "backend0": 2136, "backend1": 2204, "gateway": 2204}, "total_rss_kb": 8536, "total_rss_mb": 8.34}
+--- 5b. Quick smoke check (pion PION_PIR=1) ---
+smoke kv_cluster/pion_pir:
+{"scenario": "kv_cluster", "conns": 64, "reqs": 10000, "gets": 7953, "puts": 2047, "errors": 0, "elapsed_s": 0.0471, "qps": 212102.7, "p50_us": 270.0, "p95_us": 393.0, "p99_us": 715.0, "p999_us": 5234.0, "max_us": 5941.0, "avg_us": 296.0, "digest": "661:33519fff60e1ee,668:273188a26edc54,671:c9e7ae143aa4ca", "resp_hash": "763f08bd31028b19", "runtime": "pion", "workers_per_node": 4, "cluster_boot_ms": 21.9, "node_rss_kb": {"coord": 2140, "shard0": 2268, "shard1": 2076, "shard2": 2140}, "total_rss_kb": 8624, "total_rss_mb": 8.42}
+smoke pubsub_mesh/pion_pir:
+{"scenario": "pubsub_mesh", "subs": 180, "published": 1200, "delivered": 21600, "expected": 21600, "local": 7200, "remote": 14400, "errors": 0, "elapsed_s": 0.0487, "pub_per_s": 24627.3, "deliveries_per_s": 443292.2, "p50_us": 301.0, "p95_us": 2743.0, "p99_us": 4530.0, "p999_us": 4710.0, "max_us": 5126.0, "remote_p50_us": 386.0, "remote_p99_us": 4640.0, "xor_ok": true, "runtime": "pion", "workers_per_node": 4, "cluster_boot_ms": 21.6, "node_rss_kb": {"broker1": 1940, "broker2": 2036, "broker0": 2172}, "total_rss_kb": 6148, "total_rss_mb": 6.0}
+smoke raft_log/pion_pir:
+{"scenario": "raft_log", "conns": 32, "ops": 6000, "errors": 0, "elapsed_s": 0.1244, "ops_per_s": 48230.4, "p50_us": 651.0, "p95_us": 829.0, "p99_us": 1053.0, "p999_us": 2545.0, "max_us": 3073.0, "avg_us": 637.6, "min_idx": 1001, "max_idx": 7000, "idx_contiguous": true, "stat": "STATE 7000 0000003f1e3e47 f1=[STATE 7000 7000 0000003f1e3e47] f2=[STATE 7000 7000 0000003f1e3e47]", "runtime": "pion", "workers_per_node": 4, "cluster_boot_ms": 21.9, "node_rss_kb": {"follower1": 2912, "follower2": 3020, "leader": 3040}, "total_rss_kb": 8972, "total_rss_mb": 8.76}
+smoke gateway_mesh/pion_pir:
+{"scenario": "gateway_mesh", "conns": 32, "reqs": 3000, "fast_reqs": 2859, "heavy_reqs": 141, "errors": 0, "elapsed_s": 0.0365, "qps": 82227.3, "fast_p50_us": 194.0, "fast_p95_us": 814.0, "fast_p99_us": 1342.0, "fast_p999_us": 12708.0, "fast_max_us": 12833.0, "heavy_p50_us": 547.0, "heavy_p99_us": 1404.0, "heavy_max_us": 2603.0, "runtime": "pion", "workers_per_node": 4, "cluster_boot_ms": 22.6, "node_rss_kb": {"auth": 1956, "backend0": 2108, "backend1": 2012, "gateway": 2204}, "total_rss_kb": 8280, "total_rss_mb": 8.09}
+ 11:33:26 up 18:56,  0 users,  load average: 4.18, 6.92, 7.51

@@ -1,0 +1,25 @@
+=== V4 FULL BENCHMARK on pvg-office-1 (2026-12-06T11:33:52Z) ===
+station
+Linux station 6.12.118+deb13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.12.118-1 (2026-11-20) x86_64 GNU/Linux
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 PRO 8845HS w/ Radeon 780M Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+NUMA node0 CPU(s):                       0-15
+ 11:33:52 up 18:56,  0 users,  load average: 4.33, 6.73, 7.43
+=ESOCK WARNING MSG==== 06-Dec-2026::11:33:52.791879 ===
+[UNIX-ESSIO] Failed open sctp dynamic library: libsctp.so.1
+OTP 29 (erts 17.1.1)
+go version go1.24.4 linux/amd64
+beamc_sha=38ea06c301a610c239dc6a0a80fd6cbc86c021eb
+pion_sha=12cf4a3e95474b7c3f104521a345eee34f1e9b0e
+SCENARIO_START kv_cluster 11:33:53Z 11:33:53 up 18:56,  0 users,  load average: 4.87, 6.80, 7.45
+SCENARIO_END kv_cluster 11:34:10Z 11:34:10 up 18:57,  0 users,  load average: 5.89, 6.93, 7.48
+SCENARIO_START pubsub_mesh 11:34:10Z 11:34:10 up 18:57,  0 users,  load average: 5.89, 6.93, 7.48
+SCENARIO_END pubsub_mesh 11:34:23Z 11:34:23 up 18:57,  0 users,  load average: 5.54, 6.82, 7.43
+SCENARIO_START raft_log 11:34:23Z 11:34:23 up 18:57,  0 users,  load average: 5.54, 6.82, 7.43
+SCENARIO_END raft_log 11:34:37Z 11:34:37 up 18:57,  0 users,  load average: 5.07, 6.67, 7.38
+SCENARIO_START gateway_mesh 11:34:37Z 11:34:37 up 18:57,  0 users,  load average: 5.07, 6.67, 7.38
+SCENARIO_END gateway_mesh 11:34:49Z 11:34:49 up 18:57,  0 users,  load average: 6.28, 6.84, 7.42
+SCENARIO_START gateway_mesh_hol 11:34:49Z 11:34:49 up 18:57,  0 users,  load average: 6.28, 6.84, 7.42
+SCENARIO_END gateway_mesh_hol 11:35:02Z 11:35:02 up 18:57,  0 users,  load average: 7.71, 7.14, 7.51
