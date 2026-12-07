@@ -50,7 +50,7 @@
 ## 2. Detailed Per-Scenario Results (Median & Full `[Min..Max]` Range of 3 Interleaved Rounds)
 
 ### Scenario 1: Sharded Quorum KV Cluster (`kv_cluster` — 1 Coordinator + 3 Shards, C=256, 80k reqs)
-Workload: 1,000 preloaded 192-byte keys, 80% GET (primary shard) / 20% PUT (`N=3, W=2` parallel quorum write over multiplexed TCP RPC), HTTP/1.1 Keep-Alive, exact `/digest` verified.
+Workload: 1,000 preloaded 192-byte keys, 80% GET (primary shard) / 20% PUT (`N=3, W=2` parallel quorum write over multiplexed TCP RPC), HTTP/1.1 Keep-Alive; every response verified for HTTP 200 and exact payload length (2 B for PUT / 192 B for GET) with FNV-1a response hash recorded, plus a final `GET /digest` HTTP 200 check.
 
 | Runtime | QPS Median `[min..max]` | vs BEAM | P50 | P95 | P99 | P99.9 | Cluster RSS (4 nodes) | Cluster Boot |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -630,7 +630,7 @@ Following V6 (`eb1c7d75`), `AFK-surf/beamc` landed 7 commits to **`5cad0f646d9be
      - **Dual-regime `4b HoL` #1 fast-request isolation**: Fast P50/P99/P99.9 **`1.46 / 11.16 / 13.99 ms`** (`normal`) and **`4.62 / 21.33 / 28.52 ms`** (`oversub4c`) — beating BEAM, Go, and Pion in BOTH regimes!
    - **Memory & Cold Boot**: Mean cluster RSS across the 4 main scenarios was **`68.9 MB`** (`normal`, tied with Go `68.5 MB`, `2.63×` below BEAM `181.5 MB`) and **`70.6 MB`** (`oversub4c`, **below Go `77.6 MB`**). Cold boot under `oversub4c` was **`45–74 ms`** vs BEAM **`2.8–5.8 s`** (**62×–89× faster**).
 2. **Honest remaining gaps & anomalies to investigate next**:
-   - **`oversub4c/pubsub_mesh` not yet `>= 1.00× BEAM`**: Stage 6 narrowed the gap from `-25%` (`0.75×`) to `-17%` (`0.83×`, `516.8k` vs `622.9k` BEAM), and relative to Go slipped `0.61× → 0.52×` as Go scaled to `994.9k` on `pvg-office-2`. It remains the sole scenario (1/10) trailing BEAM on throughput (though #1 on latency and RSS).
+   - **`oversub4c/pubsub_mesh` not yet `>= 1.00× BEAM`**: Stage 6 narrowed the gap from `-25%` (`0.75×`) to `-17%` (`0.83×`, `516.8k` vs `622.9k` BEAM), and relative to Go slipped `0.61× → 0.52×` as Go scaled to `994.9k` on `pvg-office-2`. Across the 4 main scenarios `beamc` wins **7/8** cells vs BEAM (trailing only `oversub4c/pubsub_mesh`, where it is still #1 on latency and RSS), and including `4b HoL` wins **8/10** cells on throughput (`normal 4b HoL` is `15,065` vs `15,574` req/s = `0.97×` BEAM, while achieving #1 lowest Fast P99 at `11.16 ms` vs BEAM's `16.20 ms`).
    - **Bimodal variance in `normal/kv_cluster` and `normal/pubsub_mesh`**: While BEAM/Go/Pion were tight in `V7a normal`, `beamc` swung `[90.8k, 140.4k, 106.9k]` in `kv_cluster` (median `106.9k`, `1.07× BEAM` vs V6a `1.42×`) and `[1.66M, 1.77M, 2.10M]` in `pubsub_mesh` (median `1.77M`, `1.25× BEAM` vs V6a `1.47×`). Worth checking whether `OVERSUB_WAKE_LEN_THRESHOLD = 4` (PR #557) triggers false-positive oversubscription wake suppression under moderate ambient host load (`load 10–15` on 16T).
    - **`4b HoL` heavy-request tail**: `beamc` protects fast requests aggressively (`11.2 / 21.3 ms` #1), trading off heavy-request P99 (`208.5 ms` normal / `495.4 ms` oversub4c vs BEAM `147.8 / 100.7 ms` and Go `19.4 / 54.0 ms`).
 

@@ -2,13 +2,17 @@
 """
 Unified multi-process distributed cluster runner for netbench.
 Launches all nodes of a scenario for a given runtime (beam | beamc | go | pion),
+enforces strict CLI flags with canonical --regime normal|oversub4c,
 waits deterministically for ready files, executes the neutral C load harness,
-collects exact per-node kernel Peak RSS (os.wait4 ru_maxrss) + harness JSON,
+collects exact per-node kernel Peak RSS (os.wait4 ru_maxrss) + harness JSON +
+verified cpuset / burner / binary SHA256 audit metadata,
 and prints a single consolidated JSON record to stdout.
 """
+import argparse
+import hashlib
 import json
 import os
-import signal
+import shutil
 import socket
 import subprocess
 import sys
@@ -17,6 +21,14 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+VALID_SCENARIOS = ("kv_cluster", "pubsub_mesh", "raft_log", "gateway_mesh", "gateway_mesh_hol")
+VALID_RUNTIMES = ("beam", "beamc", "go", "pion")
+VALID_REGIMES = ("normal", "oversub4c")
+
+OVERSUB_CLUSTER_CPUSET = "0-3"
+OVERSUB_HARNESS_CPUSET = "4-7"
+OVERSUB_BURNERS = 4
 
 
 def alloc_ports(n: int) -> list[int]:
@@ -32,6 +44,25 @@ def alloc_ports(n: int) -> list[int]:
     return ports
 
 
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read_proc_cpuset(pid: int | str) -> str:
+    try:
+        with open(f"/proc/{pid}/status", "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("Cpus_allowed_list:"):
+                    return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return "unknown"
+
+
 def wait_file(path: Path, timeout: float = 20.0, procs=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -45,18 +76,42 @@ def wait_file(path: Path, timeout: float = 20.0, procs=None):
     raise TimeoutError(f"timed out waiting for ready file {path}")
 
 
+def impl_scenario_name(scenario: str) -> str:
+    return "gateway_mesh" if scenario == "gateway_mesh_hol" else scenario
+
+
+def sut_binary_path(runtime: str, scenario: str) -> Path:
+    impl_sc = impl_scenario_name(scenario)
+    if runtime == "go":
+        return ROOT / "impl" / "go" / "bin" / impl_sc
+    elif runtime == "pion":
+        return ROOT / "impl" / "pion" / "bin" / impl_sc
+    elif runtime == "beamc":
+        return ROOT / "impl" / "elixir" / "bin_aot" / impl_sc
+    elif runtime == "beam":
+        mod_map = {
+            "kv_cluster": "Elixir.KvCluster.beam",
+            "pubsub_mesh": "Elixir.PubsubMesh.beam",
+            "raft_log": "Elixir.RaftLog.beam",
+            "gateway_mesh": "Elixir.GatewayMesh.beam",
+        }
+        return ROOT / "impl" / "elixir" / "ebin" / mod_map[impl_sc]
+    raise ValueError(f"unknown runtime: {runtime}")
+
+
 def node_cmd(runtime: str, scenario: str, args: list[str], workers: int) -> tuple[list[str], dict]:
     env = os.environ.copy()
+    impl_sc = impl_scenario_name(scenario)
     if runtime == "go":
         env["GOMAXPROCS"] = str(workers)
-        bin_path = ROOT / "impl" / "go" / "bin" / scenario
+        bin_path = ROOT / "impl" / "go" / "bin" / impl_sc
         return [str(bin_path)] + args, env
     elif runtime == "pion":
-        bin_path = ROOT / "impl" / "pion" / "bin" / scenario
+        bin_path = ROOT / "impl" / "pion" / "bin" / impl_sc
         return [str(bin_path)] + args, env
     elif runtime == "beamc":
         env["BEAMRT_SCHEDULERS"] = str(workers)
-        bin_path = ROOT / "impl" / "elixir" / "bin_aot" / scenario
+        bin_path = ROOT / "impl" / "elixir" / "bin_aot" / impl_sc
         return [str(bin_path)] + args, env
     elif runtime == "beam":
         mod_map = {
@@ -65,7 +120,7 @@ def node_cmd(runtime: str, scenario: str, args: list[str], workers: int) -> tupl
             "raft_log": "Elixir.RaftLog",
             "gateway_mesh": "Elixir.GatewayMesh",
         }
-        mod = mod_map[scenario]
+        mod = mod_map[impl_sc]
         ebin = str(ROOT / "impl" / "elixir" / "ebin")
         elixir_ebin = env.get("ELIXIR_EBIN", "/usr/lib/elixir/lib/elixir/ebin")
         erl = env.get("ERL_BIN", "erl")
@@ -85,10 +140,20 @@ def node_cmd(runtime: str, scenario: str, args: list[str], workers: int) -> tupl
         raise ValueError(f"unknown runtime: {runtime}")
 
 
-def spawn_node(name: str, runtime: str, scenario: str, args: list[str], workers: int, log_dir: Path):
+def spawn_node(
+    name: str,
+    runtime: str,
+    scenario: str,
+    args: list[str],
+    workers: int,
+    log_dir: Path,
+    cpuset: str | None = None,
+):
     cmd, env = node_cmd(runtime, scenario, args, workers)
     rss_file = log_dir / f"{name}.rss"
     wrap_cmd = [str(ROOT / "harness" / "rss_wrap"), str(rss_file)] + cmd
+    if cpuset is not None:
+        wrap_cmd = ["taskset", "-c", cpuset] + wrap_cmd
     err_f = open(log_dir / f"{name}.err", "wb")
     out_f = open(log_dir / f"{name}.out", "wb")
     p = subprocess.Popen(wrap_cmd, env=env, stdout=out_f, stderr=err_f)
@@ -136,126 +201,244 @@ def wait_and_rss(nodes: list, timeout: float = 10.0) -> dict[str, int]:
     return rss_kb
 
 
-def run_scenario(scenario: str, runtime: str, workers: int, quick: bool):
-    with tempfile.TemporaryDirectory(prefix=f"nb_{scenario}_{runtime}_") as td:
-        tmp = Path(td)
-        nodes = []
-        t_boot0 = time.monotonic()
-        try:
-            if scenario == "kv_cluster":
-                p_coord, p_s0, p_s1, p_s2 = alloc_ports(4)
-                for idx, sp in enumerate([p_s0, p_s1, p_s2]):
-                    rf = tmp / f"shard{idx}.ready"
-                    nodes.append(spawn_node(f"shard{idx}", runtime, scenario, ["shard", str(sp), str(workers), str(rf)], workers, tmp))
-                for idx in range(3):
-                    wait_file(tmp / f"shard{idx}.ready", 20.0, [(n, p) for n, p, _, _, _ in nodes])
-                crf = tmp / "coord.ready"
-                nodes.append(spawn_node("coord", runtime, scenario, ["coord", str(p_coord), str(workers), str(crf), str(p_s0), str(p_s1), str(p_s2)], workers, tmp))
-                wait_file(crf, 20.0, [(n, p) for n, p, _, _, _ in nodes])
-                boot_ms = (time.monotonic() - t_boot0) * 1000.0
-                conns, reqs, warmup = (64, 10000, 1000) if quick else (256, 80000, 8000)
-                hcmd = [str(ROOT / "harness" / "bench_kv"), str(p_coord), str(conns), str(reqs), str(warmup), "4"]
+def rel_or_abs(path: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(ROOT.resolve()))
+    except ValueError:
+        return str(path.resolve())
 
-            elif scenario == "pubsub_mesh":
-                c0, c1, c2, m0, m1, m2 = alloc_ports(6)
-                cports = [c0, c1, c2]
-                mports = [m0, m1, m2]
-                for idx in range(3):
-                    rf = tmp / f"broker{idx}.ready"
-                    peers = [mports[(idx + 1) % 3], mports[(idx + 2) % 3]]
-                    nodes.append(spawn_node(
-                        f"broker{idx}", runtime, scenario,
-                        [str(idx), str(cports[idx]), str(mports[idx]), str(workers), str(rf), str(peers[0]), str(peers[1])],
-                        workers, tmp
-                    ))
-                for idx in range(3):
-                    wait_file(tmp / f"broker{idx}.ready", 20.0, [(n, p) for n, p, _, _, _ in nodes])
-                boot_ms = (time.monotonic() - t_boot0) * 1000.0
-                subs_per, topics, pubs_per, msgs_per = (60, 10, 2, 200) if quick else (200, 20, 4, 1000)
-                hcmd = [str(ROOT / "harness" / "bench_pubsub"), str(c0), str(c1), str(c2), str(subs_per), str(topics), str(pubs_per), str(msgs_per)]
 
-            elif scenario == "raft_log":
-                p_lead, p_f1, p_f2 = alloc_ports(3)
-                for idx, fp in enumerate([p_f1, p_f2]):
-                    rf = tmp / f"follower{idx+1}.ready"
-                    nodes.append(spawn_node(f"follower{idx+1}", runtime, scenario, ["follower", str(fp), str(workers), str(rf)], workers, tmp))
-                for idx in range(2):
-                    wait_file(tmp / f"follower{idx+1}.ready", 20.0, [(n, p) for n, p, _, _, _ in nodes])
-                lrf = tmp / "leader.ready"
-                nodes.append(spawn_node("leader", runtime, scenario, ["leader", str(p_lead), str(workers), str(lrf), str(p_f1), str(p_f2)], workers, tmp))
-                wait_file(lrf, 20.0, [(n, p) for n, p, _, _, _ in nodes])
-                boot_ms = (time.monotonic() - t_boot0) * 1000.0
-                conns, ops, warmup = (32, 6000, 1000) if quick else (64, 50000, 5000)
-                hcmd = [str(ROOT / "harness" / "bench_raft"), str(p_lead), str(conns), str(ops), str(warmup), "4"]
+def run_scenario(scenario: str, runtime: str, workers: int = 4, quick: bool = False, regime: str = "normal"):
+    if scenario not in VALID_SCENARIOS:
+        raise ValueError(f"unknown scenario: {scenario!r} (valid: {', '.join(VALID_SCENARIOS)})")
+    if runtime not in VALID_RUNTIMES:
+        raise ValueError(f"unknown runtime: {runtime!r} (valid: {', '.join(VALID_RUNTIMES)})")
+    if regime not in VALID_REGIMES:
+        raise ValueError(f"unknown regime: {regime!r} (valid: {', '.join(VALID_REGIMES)})")
+    if workers < 1:
+        raise ValueError(f"workers must be >= 1, got {workers}")
 
-            elif scenario == "gateway_mesh":
-                p_gw, p_auth, p_b0, p_b1 = alloc_ports(4)
-                arf = tmp / "auth.ready"
-                b0rf = tmp / "b0.ready"
-                b1rf = tmp / "b1.ready"
-                nodes.append(spawn_node("auth", runtime, scenario, ["auth", str(p_auth), str(workers), str(arf)], workers, tmp))
-                nodes.append(spawn_node("backend0", runtime, scenario, ["backend", str(p_b0), str(workers), str(b0rf)], workers, tmp))
-                nodes.append(spawn_node("backend1", runtime, scenario, ["backend", str(p_b1), str(workers), str(b1rf)], workers, tmp))
-                for rf in [arf, b0rf, b1rf]:
-                    wait_file(rf, 20.0, [(n, p) for n, p, _, _, _ in nodes])
-                grf = tmp / "gw.ready"
-                nodes.append(spawn_node("gateway", runtime, scenario, ["gateway", str(p_gw), str(workers), str(grf), str(p_auth), str(p_b0), str(p_b1)], workers, tmp))
-                wait_file(grf, 20.0, [(n, p) for n, p, _, _, _ in nodes])
-                boot_ms = (time.monotonic() - t_boot0) * 1000.0
-                conns, reqs, warmup, hpct, hiters = (32, 3000, 500, 5, 200000) if quick else (128, 30000, 2000, 5, 200000)
-                hcmd = [str(ROOT / "harness" / "bench_gateway"), str(p_gw), str(conns), str(reqs), str(warmup), str(hpct), str(hiters), "4"]
-            else:
-                raise ValueError(f"unknown scenario: {scenario}")
+    sut_bin = sut_binary_path(runtime, scenario)
+    if not sut_bin.is_file():
+        raise FileNotFoundError(f"SUT binary not found: {sut_bin}")
+    sut_sha = sha256_file(sut_bin)
 
-            hres = subprocess.run(hcmd, capture_output=True, text=True, timeout=180)
-            rss_kb = wait_and_rss(nodes, timeout=8.0)
+    cluster_pin = OVERSUB_CLUSTER_CPUSET if regime == "oversub4c" else None
+    harness_pin = OVERSUB_HARNESS_CPUSET if regime == "oversub4c" else None
+    ready_timeout = 30.0 if regime == "oversub4c" else 20.0
 
-            if hres.returncode != 0:
-                errs = {}
-                for name, _, _, _, _ in nodes:
+    burners: list[subprocess.Popen] = []
+    if regime == "oversub4c":
+        if shutil.which("taskset") is None:
+            raise RuntimeError("oversub4c requires `taskset` on PATH")
+        burner_bin = ROOT / "harness" / "cpu_burner"
+        if not burner_bin.is_file() or not os.access(burner_bin, os.X_OK):
+            raise FileNotFoundError(f"cpu_burner executable missing: {burner_bin} (run `make -C harness all`)")
+
+    try:
+        if regime == "oversub4c":
+            burner_bin = ROOT / "harness" / "cpu_burner"
+            for _ in range(OVERSUB_BURNERS):
+                burners.append(subprocess.Popen(
+                    ["taskset", "-c", OVERSUB_CLUSTER_CPUSET, str(burner_bin)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                ))
+            time.sleep(0.25)
+            for idx, b in enumerate(burners):
+                if b.poll() is not None:
+                    raise RuntimeError(f"cpu_burner[{idx}] exited prematurely with rc={b.returncode}")
+                b_cpu = read_proc_cpuset(b.pid)
+                if b_cpu != OVERSUB_CLUSTER_CPUSET:
+                    raise RuntimeError(f"cpu_burner[{idx}] cpuset mismatch: expected {OVERSUB_CLUSTER_CPUSET}, got {b_cpu}")
+
+        with tempfile.TemporaryDirectory(prefix=f"nb_{scenario}_{runtime}_") as td:
+            tmp = Path(td)
+            nodes = []
+            t_boot0 = time.monotonic()
+            observed_cluster_cpusets: set[str] = set()
+            try:
+                if scenario == "kv_cluster":
+                    p_coord, p_s0, p_s1, p_s2 = alloc_ports(4)
+                    for idx, sp in enumerate([p_s0, p_s1, p_s2]):
+                        rf = tmp / f"shard{idx}.ready"
+                        nodes.append(spawn_node(f"shard{idx}", runtime, scenario, ["shard", str(sp), str(workers), str(rf)], workers, tmp, cpuset=cluster_pin))
+                    for idx in range(3):
+                        wait_file(tmp / f"shard{idx}.ready", ready_timeout, [(n, p) for n, p, _, _, _ in nodes])
+                    crf = tmp / "coord.ready"
+                    nodes.append(spawn_node("coord", runtime, scenario, ["coord", str(p_coord), str(workers), str(crf), str(p_s0), str(p_s1), str(p_s2)], workers, tmp, cpuset=cluster_pin))
+                    wait_file(crf, ready_timeout, [(n, p) for n, p, _, _, _ in nodes])
+                    boot_ms = (time.monotonic() - t_boot0) * 1000.0
+                    conns, reqs, warmup = (64, 10000, 1000) if quick else (256, 80000, 8000)
+                    harness_bin = ROOT / "harness" / "bench_kv"
+                    hcmd = [str(harness_bin), str(p_coord), str(conns), str(reqs), str(warmup), "4"]
+
+                elif scenario == "pubsub_mesh":
+                    c0, c1, c2, m0, m1, m2 = alloc_ports(6)
+                    cports = [c0, c1, c2]
+                    mports = [m0, m1, m2]
+                    for idx in range(3):
+                        rf = tmp / f"broker{idx}.ready"
+                        peers = [mports[(idx + 1) % 3], mports[(idx + 2) % 3]]
+                        nodes.append(spawn_node(
+                            f"broker{idx}", runtime, scenario,
+                            [str(idx), str(cports[idx]), str(mports[idx]), str(workers), str(rf), str(peers[0]), str(peers[1])],
+                            workers, tmp, cpuset=cluster_pin,
+                        ))
+                    for idx in range(3):
+                        wait_file(tmp / f"broker{idx}.ready", ready_timeout, [(n, p) for n, p, _, _, _ in nodes])
+                    boot_ms = (time.monotonic() - t_boot0) * 1000.0
+                    subs_per, topics, pubs_per, msgs_per = (60, 10, 2, 200) if quick else (200, 20, 4, 1000)
+                    harness_bin = ROOT / "harness" / "bench_pubsub"
+                    hcmd = [str(harness_bin), str(c0), str(c1), str(c2), str(subs_per), str(topics), str(pubs_per), str(msgs_per)]
+
+                elif scenario == "raft_log":
+                    p_lead, p_f1, p_f2 = alloc_ports(3)
+                    for idx, fp in enumerate([p_f1, p_f2]):
+                        rf = tmp / f"follower{idx+1}.ready"
+                        nodes.append(spawn_node(f"follower{idx+1}", runtime, scenario, ["follower", str(fp), str(workers), str(rf)], workers, tmp, cpuset=cluster_pin))
+                    for idx in range(2):
+                        wait_file(tmp / f"follower{idx+1}.ready", ready_timeout, [(n, p) for n, p, _, _, _ in nodes])
+                    lrf = tmp / "leader.ready"
+                    nodes.append(spawn_node("leader", runtime, scenario, ["leader", str(p_lead), str(workers), str(lrf), str(p_f1), str(p_f2)], workers, tmp, cpuset=cluster_pin))
+                    wait_file(lrf, ready_timeout, [(n, p) for n, p, _, _, _ in nodes])
+                    boot_ms = (time.monotonic() - t_boot0) * 1000.0
+                    conns, ops, warmup = (32, 6000, 1000) if quick else (64, 50000, 5000)
+                    harness_bin = ROOT / "harness" / "bench_raft"
+                    hcmd = [str(harness_bin), str(p_lead), str(conns), str(ops), str(warmup), "4"]
+
+                elif scenario in ("gateway_mesh", "gateway_mesh_hol"):
+                    p_gw, p_auth, p_b0, p_b1 = alloc_ports(4)
+                    arf = tmp / "auth.ready"
+                    b0rf = tmp / "b0.ready"
+                    b1rf = tmp / "b1.ready"
+                    nodes.append(spawn_node("auth", runtime, scenario, ["auth", str(p_auth), str(workers), str(arf)], workers, tmp, cpuset=cluster_pin))
+                    nodes.append(spawn_node("backend0", runtime, scenario, ["backend", str(p_b0), str(workers), str(b0rf)], workers, tmp, cpuset=cluster_pin))
+                    nodes.append(spawn_node("backend1", runtime, scenario, ["backend", str(p_b1), str(workers), str(b1rf)], workers, tmp, cpuset=cluster_pin))
+                    for rf in [arf, b0rf, b1rf]:
+                        wait_file(rf, ready_timeout, [(n, p) for n, p, _, _, _ in nodes])
+                    grf = tmp / "gw.ready"
+                    nodes.append(spawn_node("gateway", runtime, scenario, ["gateway", str(p_gw), str(workers), str(grf), str(p_auth), str(p_b0), str(p_b1)], workers, tmp, cpuset=cluster_pin))
+                    wait_file(grf, ready_timeout, [(n, p) for n, p, _, _, _ in nodes])
+                    boot_ms = (time.monotonic() - t_boot0) * 1000.0
+                    if scenario == "gateway_mesh_hol":
+                        conns, reqs, warmup, hpct, hiters = (32, 1500, 300, 5, 2000000) if quick else (128, 6000, 500, 5, 2000000)
+                    else:
+                        conns, reqs, warmup, hpct, hiters = (32, 3000, 500, 5, 200000) if quick else (128, 30000, 2000, 5, 200000)
+                    harness_bin = ROOT / "harness" / "bench_gateway"
+                    hcmd = [str(harness_bin), str(p_gw), str(conns), str(reqs), str(warmup), str(hpct), str(hiters), "4"]
+                else:
+                    raise ValueError(f"unknown scenario: {scenario}")
+
+                for _, p, _, _, _ in nodes:
+                    cs = read_proc_cpuset(p.pid)
+                    if cs != "unknown":
+                        observed_cluster_cpusets.add(cs)
+                if regime == "oversub4c" and observed_cluster_cpusets != {OVERSUB_CLUSTER_CPUSET}:
+                    raise RuntimeError(
+                        f"cluster cpuset verification failed: expected {{{OVERSUB_CLUSTER_CPUSET}}}, got {observed_cluster_cpusets}"
+                    )
+
+                if not harness_bin.is_file():
+                    raise FileNotFoundError(f"harness binary not found: {harness_bin}")
+                harness_sha = sha256_file(harness_bin)
+
+                exec_hcmd = (["taskset", "-c", harness_pin] + hcmd) if harness_pin is not None else hcmd
+                hres = subprocess.run(exec_hcmd, capture_output=True, text=True, timeout=180)
+
+                burners_alive = sum(1 for b in burners if b.poll() is None)
+                rss_kb = wait_and_rss(nodes, timeout=8.0)
+
+                if regime == "oversub4c" and burners_alive != OVERSUB_BURNERS:
+                    raise RuntimeError(
+                        f"oversub4c burner verification failed: expected {OVERSUB_BURNERS} alive, got {burners_alive}"
+                    )
+
+                if hres.returncode != 0:
+                    errs = {}
+                    for name, _, _, _, _ in nodes:
+                        ep = tmp / f"{name}.err"
+                        if ep.exists():
+                            txt = ep.read_text(errors="replace").strip()
+                            if txt:
+                                errs[name] = txt[:500]
+                    sys.stderr.write(f"HARNESS FAIL ({scenario}/{runtime}/{regime}): rc={hres.returncode}\nstdout={hres.stdout}\nstderr={hres.stderr}\nnode_errs={errs}\n")
+                    sys.exit(1)
+
+                data = json.loads(hres.stdout.strip().splitlines()[-1])
+                data["scenario"] = scenario
+                data["runtime"] = runtime
+                data["regime"] = regime
+                data["workers_per_node"] = workers
+                data["cluster_cpuset"] = ",".join(sorted(observed_cluster_cpusets)) if observed_cluster_cpusets else read_proc_cpuset("self")
+                data["harness_cpuset"] = harness_pin if harness_pin is not None else read_proc_cpuset("self")
+                data["burners_alive"] = burners_alive
+                data["sut_binary_path"] = rel_or_abs(sut_bin)
+                data["sut_binary_sha256"] = sut_sha
+                data["harness_binary_path"] = rel_or_abs(harness_bin)
+                data["harness_binary_sha256"] = harness_sha
+                data["errors"] = int(data.get("errors", 0))
+                data["cluster_boot_ms"] = round(boot_ms, 1)
+                data["node_rss_kb"] = rss_kb
+                data["total_rss_kb"] = sum(rss_kb.values())
+                data["total_rss_mb"] = round(sum(rss_kb.values()) / 1024.0, 2)
+                print(json.dumps(data))
+            except Exception as e:
+                for name, p, out_f, err_f, _ in nodes:
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
+                    try:
+                        out_f.close()
+                        err_f.close()
+                    except Exception:
+                        pass
                     ep = tmp / f"{name}.err"
                     if ep.exists():
                         txt = ep.read_text(errors="replace").strip()
                         if txt:
-                            errs[name] = txt[:500]
-                sys.stderr.write(f"HARNESS FAIL ({scenario}/{runtime}): rc={hres.returncode}\nstdout={hres.stdout}\nstderr={hres.stderr}\nnode_errs={errs}\n")
+                            sys.stderr.write(f"[{name}.err] {txt[:800]}\n")
+                sys.stderr.write(f"ERROR ({scenario}/{runtime}/{regime}): {e}\n")
                 sys.exit(1)
+    finally:
+        for b in burners:
+            try:
+                b.terminate()
+            except Exception:
+                pass
+        for b in burners:
+            try:
+                b.wait(timeout=2.0)
+            except Exception:
+                try:
+                    b.kill()
+                    b.wait(timeout=2.0)
+                except Exception:
+                    pass
 
-            data = json.loads(hres.stdout.strip().splitlines()[-1])
-            data["runtime"] = runtime
-            data["workers_per_node"] = workers
-            data["cluster_boot_ms"] = round(boot_ms, 1)
-            data["node_rss_kb"] = rss_kb
-            data["total_rss_kb"] = sum(rss_kb.values())
-            data["total_rss_mb"] = round(sum(rss_kb.values()) / 1024.0, 2)
-            print(json.dumps(data))
-        except Exception as e:
-            # Dump node stderr logs on error
-            for name, p, out_f, err_f, _ in nodes:
-                try:
-                    p.kill()
-                except Exception:
-                    pass
-                try:
-                    out_f.close()
-                    err_f.close()
-                except Exception:
-                    pass
-                ep = tmp / f"{name}.err"
-                if ep.exists():
-                    txt = ep.read_text(errors="replace").strip()
-                    if txt:
-                        sys.stderr.write(f"[{name}.err] {txt[:800]}\n")
-            sys.stderr.write(f"ERROR ({scenario}/{runtime}): {e}\n")
-            sys.exit(1)
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="run_one.py",
+        description="Run one netbench distributed cluster scenario under a verified regime.",
+    )
+    parser.add_argument("scenario", choices=VALID_SCENARIOS, help="Benchmark scenario")
+    parser.add_argument("runtime", choices=VALID_RUNTIMES, help="Runtime implementation")
+    parser.add_argument("workers", nargs="?", type=int, default=4, help="Workers/schedulers per node (default: 4)")
+    parser.add_argument("--quick", action="store_true", help="Run reduced request/message smoke workload")
+    parser.add_argument(
+        "--regime",
+        choices=VALID_REGIMES,
+        default="normal",
+        help="Execution regime: normal (unpinned) or oversub4c (cluster+4 burners on cores 0-3, harness on cores 4-7)",
+    )
+    ns = parser.parse_args(argv)
+    if ns.workers < 1:
+        parser.error(f"workers must be >= 1, got {ns.workers}")
+    return ns
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3:
-        print("usage: run_one.py <scenario> <runtime> [workers=4] [--quick]", file=sys.stderr)
-        sys.exit(2)
-    sc = sys.argv[1]
-    rt = sys.argv[2]
-    wk = int(sys.argv[3]) if len(sys.argv) > 3 and not sys.argv[3].startswith("--") else 4
-    qk = "--quick" in sys.argv
-    run_scenario(sc, rt, wk, qk)
+    ns = parse_args(sys.argv[1:])
+    run_scenario(ns.scenario, ns.runtime, ns.workers, ns.quick, ns.regime)

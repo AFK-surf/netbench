@@ -3,6 +3,7 @@ harness/bench_pubsub
 harness/bench_raft
 harness/bench_gateway
 harness/rss_wrap
+harness/cpu_burner
 impl/go/bin/
 impl/pion/bin/
 impl/elixir/ebin/

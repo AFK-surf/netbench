@@ -16,6 +16,14 @@
 #define BUF_CAP 4096
 
 typedef struct {
+    int user_id;
+    int is_heavy;
+    uint64_t seed;
+    uint64_t iters;
+    uint64_t expected_digest;
+} ReqSpec;
+
+typedef struct {
     int fd;
     int active;
     int is_heavy;
@@ -23,7 +31,6 @@ typedef struct {
     uint64_t iters;
     uint64_t expected_digest;
     uint64_t t_start_ns;
-    uint64_t rng;
     char wbuf[BUF_CAP];
     size_t wlen;
     size_t woff;
@@ -51,21 +58,37 @@ typedef struct {
 static pthread_barrier_t g_warmup_barrier;
 static volatile uint64_t g_measure_start_ns = 0;
 
-static void build_req(Conn *c, int heavy_pct, uint64_t heavy_iters) {
-    uint64_t r = xorshift64(&c->rng);
-    int user_id = (int)(r % 256);
-    int is_heavy = ((int)((r >> 16) % 100) < heavy_pct);
-    uint64_t seed = (r >> 24) & 0x7FFFFFFFULL;
-    uint64_t iters = is_heavy ? heavy_iters : 64ULL;
-    c->is_heavy = is_heavy;
-    c->seed = seed;
-    c->iters = iters;
-    c->expected_digest = compute_work_digest(seed, iters);
+/* Precompute unique per-request seeds and reference digests BEFORE the timed event loop
+ * so heavy-request digest calculation never stalls the client epoll loop or distorts latency. */
+static ReqSpec *precompute_plan(int tid, int total_reqs, int heavy_pct, uint64_t heavy_iters) {
+    ReqSpec *plan = calloc((size_t)(total_reqs > 0 ? total_reqs : 1), sizeof(ReqSpec));
+    if (!plan) return NULL;
+    uint64_t rng = 0xD1B54A32D192ED03ULL ^ ((uint64_t)tid * 999983ULL + 0x9E3779B97F4A7C15ULL);
+    for (int i = 0; i < total_reqs; i++) {
+        uint64_t r = xorshift64(&rng);
+        int user_id = (int)(r % 256);
+        int is_heavy = ((int)((r >> 16) % 100) < heavy_pct);
+        uint64_t seed = (r >> 24) & 0x7FFFFFFFULL;
+        uint64_t iters = is_heavy ? heavy_iters : 64ULL;
+        plan[i].user_id = user_id;
+        plan[i].is_heavy = is_heavy;
+        plan[i].seed = seed;
+        plan[i].iters = iters;
+        plan[i].expected_digest = compute_work_digest(seed, iters);
+    }
+    return plan;
+}
+
+static void build_req(Conn *c, const ReqSpec *spec) {
+    c->is_heavy = spec->is_heavy;
+    c->seed = spec->seed;
+    c->iters = spec->iters;
+    c->expected_digest = spec->expected_digest;
 
     char body[256];
     int blen = snprintf(body, sizeof(body),
         "{\"user\":\"u%03d\",\"token\":\"tok_%03d\",\"kind\":\"%c\",\"seed\":%" PRIu64 ",\"iters\":%" PRIu64 "}",
-        user_id, user_id, is_heavy ? 'H' : 'F', seed, iters);
+        spec->user_id, spec->user_id, spec->is_heavy ? 'H' : 'F', spec->seed, spec->iters);
     c->wlen = (size_t)snprintf(c->wbuf, sizeof(c->wbuf),
         "POST /api/v1/query HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
         "Content-Length: %d\r\nConnection: keep-alive\r\n\r\n%s",
@@ -114,6 +137,18 @@ static void mod_epoll(int ep, Conn *c, uint32_t events) {
 
 static void *worker_fn(void *arg) {
     WorkerArg *wa = (WorkerArg *)arg;
+    int total_plan = wa->warmup_reqs + wa->target_reqs;
+    ReqSpec *plan = precompute_plan(wa->tid, total_plan, wa->heavy_pct, wa->heavy_iters);
+    if (!plan) {
+        wa->errors += (size_t)(wa->target_reqs > 0 ? wa->target_reqs : 1);
+        pthread_barrier_wait(&g_warmup_barrier);
+        pthread_barrier_wait(&g_warmup_barrier);
+        pthread_barrier_wait(&g_warmup_barrier);
+        return NULL;
+    }
+    /* Synchronize after parallel precomputation so all threads connect and warm up together. */
+    pthread_barrier_wait(&g_warmup_barrier);
+
     int ep = epoll_create1(EPOLL_CLOEXEC);
     Conn *conns = calloc((size_t)wa->n_conns, sizeof(Conn));
     for (int i = 0; i < wa->n_conns; i++) {
@@ -123,7 +158,6 @@ static void *worker_fn(void *arg) {
         fcntl(fd, F_SETFL, fl | O_NONBLOCK);
         conns[i].fd = fd;
         conns[i].active = 1;
-        conns[i].rng = 0xD1B54A32D192ED03ULL ^ (uint64_t)(wa->tid * 999983ULL + (uint64_t)i * 2654435761ULL + 7ULL);
         struct epoll_event ev;
         ev.events = EPOLLIN | EPOLLOUT;
         ev.data.ptr = &conns[i];
@@ -132,6 +166,7 @@ static void *worker_fn(void *arg) {
 
     for (int phase = 0; phase < 2; phase++) {
         int sent = 0, completed = 0;
+        int base = (phase == 0) ? 0 : wa->warmup_reqs;
         int target = (phase == 0) ? wa->warmup_reqs : wa->target_reqs;
         if (phase == 1) {
             pthread_barrier_wait(&g_warmup_barrier);
@@ -140,7 +175,7 @@ static void *worker_fn(void *arg) {
         }
         for (int i = 0; i < wa->n_conns && sent < target; i++) {
             if (!conns[i].active) continue;
-            build_req(&conns[i], wa->heavy_pct, wa->heavy_iters);
+            build_req(&conns[i], &plan[base + sent]);
             sent++;
             mod_epoll(ep, &conns[i], EPOLLIN | EPOLLOUT);
         }
@@ -213,7 +248,7 @@ static void *worker_fn(void *arg) {
                                 c->rlen = 0;
                                 completed++;
                                 if (sent < target) {
-                                    build_req(c, wa->heavy_pct, wa->heavy_iters);
+                                    build_req(c, &plan[base + sent]);
                                     sent++;
                                     ssize_t wn = send(c->fd, c->wbuf, c->wlen, MSG_NOSIGNAL);
                                     if (wn > 0) c->woff = (size_t)wn;
@@ -245,6 +280,7 @@ static void *worker_fn(void *arg) {
 
     for (int i = 0; i < wa->n_conns; i++) if (conns[i].active) close(conns[i].fd);
     free(conns);
+    free(plan);
     close(ep);
     return NULL;
 }
