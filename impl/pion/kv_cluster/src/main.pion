@@ -85,56 +85,28 @@ fn write_ready(w : World, path : String) -> Unit {
   }
 }
 
-// ---------------- Sharded Concurrent KV Store (8 Mutex buckets) ----------------
+// ---------------- Sharded Concurrent KV Store (32 Mutex buckets, aligned with Go) ----------------
 
 struct ShardedKV {
-  b0 : Mutex[Map[String, String]]
-  b1 : Mutex[Map[String, String]]
-  b2 : Mutex[Map[String, String]]
-  b3 : Mutex[Map[String, String]]
-  b4 : Mutex[Map[String, String]]
-  b5 : Mutex[Map[String, String]]
-  b6 : Mutex[Map[String, String]]
-  b7 : Mutex[Map[String, String]]
+  buckets : ImmArray[Mutex[Map[String, String]]]
   stop : AtomicInt
 }
 
 fn kv_new() -> ShardedKV {
+  let bs : Array[Mutex[Map[String, String]]] = []
+  let mut i = 0
+  while i < 32 {
+    bs.push(Mutex::new(Map::new()))
+    i = i + 1
+  }
   ShardedKV::{
-    b0: Mutex::new(Map::new()),
-    b1: Mutex::new(Map::new()),
-    b2: Mutex::new(Map::new()),
-    b3: Mutex::new(Map::new()),
-    b4: Mutex::new(Map::new()),
-    b5: Mutex::new(Map::new()),
-    b6: Mutex::new(Map::new()),
-    b7: Mutex::new(Map::new()),
+    buckets: ImmArray::from_array(bs),
     stop: AtomicInt::new(0),
   }
 }
 
-fn kv_bucket(kv : ShardedKV, idx : Int) -> Mutex[Map[String, String]] {
-  if idx == 0 {
-    kv.b0
-  } else if idx == 1 {
-    kv.b1
-  } else if idx == 2 {
-    kv.b2
-  } else if idx == 3 {
-    kv.b3
-  } else if idx == 4 {
-    kv.b4
-  } else if idx == 5 {
-    kv.b5
-  } else if idx == 6 {
-    kv.b6
-  } else {
-    kv.b7
-  }
-}
-
 fn kv_get(kv : ShardedKV, key : String) -> Option[String] {
-  let b = kv_bucket(kv, (fnv1a32(key) & 7L).to_int())
+  let b = kv.buckets[(fnv1a32(key) & 31L).to_int()]
   let m = b.lock()
   let v = m.get(key)
   b.unlock()
@@ -142,7 +114,7 @@ fn kv_get(kv : ShardedKV, key : String) -> Option[String] {
 }
 
 fn kv_put(kv : ShardedKV, key : String, value : String) -> Unit {
-  let b = kv_bucket(kv, (fnv1a32(key) & 7L).to_int())
+  let b = kv.buckets[(fnv1a32(key) & 31L).to_int()]
   let m = b.lock()
   m.set(key, value)
   b.unlock()
@@ -152,8 +124,8 @@ fn kv_digest(kv : ShardedKV) -> (Int, Int64) {
   let mut cnt = 0
   let mut x : Int64 = 0L
   let mut bi = 0
-  while bi < 8 {
-    let b = kv_bucket(kv, bi)
+  while bi < 32 {
+    let b = kv.buckets[bi]
     let m = b.lock()
     let ks = m.keys()
     let mut i = 0
@@ -355,20 +327,25 @@ fn shard_worker(w : World, kv : ShardedKV, port : Int, ready_ch : Channel[Int]) 
                     break
                   }
                   let line = trim_cr(raw.slice(pos, nl))
+                  resp.reset()
                   if shard_handle_line(kv, line, resp) {
                     stop_now = true
                   }
                   pos = nl + 1
+                  if resp.length() > 0 {
+                    net::wq_push(c.out, resp.to_string())
+                    if !shard_flush(w, poller, c) {
+                      drop = true
+                      break
+                    }
+                  }
+                  if stop_now {
+                    break
+                  }
                 }
                 c.inbuf.reset()
                 if pos < raw.length() {
                   c.inbuf.write_string(raw.slice(pos, raw.length()))
-                }
-                if resp.length() > 0 {
-                  net::wq_push(c.out, resp.to_string())
-                  if !shard_flush(w, poller, c) {
-                    drop = true
-                  }
                 }
                 if stop_now {
                   break

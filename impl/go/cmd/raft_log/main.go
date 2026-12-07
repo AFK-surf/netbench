@@ -181,8 +181,8 @@ func runLeader(port int, readyFile string, f1Port, f2Port int) {
 				sb.Reset()
 				sb.WriteString(m)
 				n := len(ch)
-				if n > 64 {
-					n = 64
+				if n > 63 {
+					n = 63
 				}
 				for j := 0; j < n; j++ {
 					sb.WriteString(<-ch)

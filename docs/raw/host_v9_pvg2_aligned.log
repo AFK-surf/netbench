@@ -1,0 +1,68 @@
+=== OFFICIAL V9 FAIRNESS-ALIGNED DUAL-REGIME BENCHMARK on pvg-office-2 (2026-12-07T05:29:44Z) ===
+station
+Linux station 6.12.118+deb13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.12.118-1 (2026-11-20) x86_64 GNU/Linux
+CPU(s):                                  16
+On-line CPU(s) list:                     0-15
+Model name:                              AMD Ryzen 7 PRO 8845HS w/ Radeon 780M Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+NUMA node(s):                            1
+NUMA node0 CPU(s):                       0-15
+ 05:29:44 up 22:57,  0 users,  load average: 16.85, 21.87, 28.04
+OTP 29 (erts 17.1.1)
+go version go1.24.4 linux/amd64
+beamc_commit=fe46a611dafffd27e81df50409a8986dfe53cbc4
+pion_commit=e5eaa5e0c82ea9c66d0163b7a7ed7a66022477f0
+libpionrt_bytes=61476
+alignment=go_batch64+pion_kv32_perline+pion_pubsub_4w_batch64+pion_raft_4w_go_parity+pion_gw_backend_4w_pool_blind
+V9a_NORM_START kv_cluster 05:29:45Z  05:29:45 up 22:57,  0 users,  load average: 16.85, 21.87, 28.04
+05:31:03Z QUIET_TIMEOUT tag=V9a_NORM-kv_cluster-r1 cpu_busy=77.2% load1=18.09
+05:32:27Z QUIET_TIMEOUT tag=V9a_NORM-kv_cluster-r2 cpu_busy=77.5% load1=16.39
+05:33:54Z QUIET_TIMEOUT tag=V9a_NORM-kv_cluster-r3 cpu_busy=92.4% load1=29.51
+V9a_NORM_END kv_cluster 05:34:07Z  05:34:07 up 23:02,  0 users,  load average: 28.08, 23.56, 27.05
+V9a_NORM_START pubsub_mesh 05:34:07Z  05:34:07 up 23:02,  0 users,  load average: 28.08, 23.56, 27.05
+05:35:25Z QUIET_TIMEOUT tag=V9a_NORM-pubsub_mesh-r1 cpu_busy=66.1% load1=22.10
+05:35:43Z QUIET_OK tag=V9a_NORM-pubsub_mesh-r2 cpu_busy=26.3% load1=23.37
+05:36:41Z QUIET_OK tag=V9a_NORM-pubsub_mesh-r3 cpu_busy=27.2% load1=14.54
+V9a_NORM_END pubsub_mesh 05:36:45Z  05:36:45 up 23:04,  0 users,  load average: 15.62, 20.55, 25.39
+V9a_NORM_START raft_log 05:36:45Z  05:36:45 up 23:04,  0 users,  load average: 15.62, 20.55, 25.39
+05:37:47Z QUIET_OK tag=V9a_NORM-raft_log-r1 cpu_busy=28.9% load1=12.39
+05:38:46Z QUIET_OK tag=V9a_NORM-raft_log-r2 cpu_busy=27.9% load1=13.82
+05:38:51Z QUIET_OK tag=V9a_NORM-raft_log-r3 cpu_busy=20.4% load1=13.12
+V9a_NORM_END raft_log 05:38:55Z  05:38:55 up 23:07,  0 users,  load average: 12.87, 17.92, 23.79
+V9a_NORM_START gateway_mesh 05:38:55Z  05:38:55 up 23:07,  0 users,  load average: 12.87, 17.92, 23.79
+05:38:57Z QUIET_OK tag=V9a_NORM-gateway_mesh-r1 cpu_busy=21.0% load1=12.87
+05:39:03Z QUIET_OK tag=V9a_NORM-gateway_mesh-r2 cpu_busy=25.5% load1=12.48
+05:39:08Z QUIET_OK tag=V9a_NORM-gateway_mesh-r3 cpu_busy=21.4% load1=11.80
+V9a_NORM_END gateway_mesh 05:39:12Z  05:39:12 up 23:07,  0 users,  load average: 12.37, 17.56, 23.58
+V9a_NORM_START gateway_mesh_hol 05:39:12Z  05:39:12 up 23:07,  0 users,  load average: 12.37, 17.56, 23.58
+05:39:14Z QUIET_OK tag=V9a_NORM-gateway_mesh_hol-r1 cpu_busy=20.0% load1=12.37
+05:39:20Z QUIET_OK tag=V9a_NORM-gateway_mesh_hol-r2 cpu_busy=21.7% load1=11.23
+05:40:42Z QUIET_TIMEOUT tag=V9a_NORM-gateway_mesh_hol-r3 cpu_busy=98.4% load1=17.13
+V9a_NORM_END gateway_mesh_hol 05:40:52Z  05:40:52 up 23:08,  0 users,  load average: 21.11, 18.11, 23.10
+V9b_OVER_START kv_cluster 05:40:52Z  05:40:52 up 23:08,  0 users,  load average: 21.11, 18.11, 23.10
+05:42:07Z QUIET_TIMEOUT tag=V9b_OVER-kv_cluster-r1 cpu_busy=57.7% load1=25.97
+05:44:00Z QUIET_TIMEOUT tag=V9b_OVER-kv_cluster-r2 cpu_busy=42.1% load1=19.95
+05:45:42Z QUIET_OK tag=V9b_OVER-kv_cluster-r3 cpu_busy=25.0% load1=17.14
+V9b_OVER_END kv_cluster 05:46:05Z  05:46:05 up 23:14,  0 users,  load average: 17.36, 20.20, 22.96
+V9b_OVER_START pubsub_mesh 05:46:05Z  05:46:05 up 23:14,  0 users,  load average: 17.36, 20.20, 22.96
+05:46:07Z QUIET_OK tag=V9b_OVER-pubsub_mesh-r1 cpu_busy=22.7% load1=16.13
+05:46:25Z QUIET_OK tag=V9b_OVER-pubsub_mesh-r2 cpu_busy=21.4% load1=16.75
+05:46:41Z QUIET_OK tag=V9b_OVER-pubsub_mesh-r3 cpu_busy=24.7% load1=16.45
+V9b_OVER_END pubsub_mesh 05:46:51Z  05:46:51 up 23:14,  0 users,  load average: 18.18, 19.90, 22.70
+V9b_OVER_START raft_log 05:46:51Z  05:46:51 up 23:14,  0 users,  load average: 18.18, 19.90, 22.70
+05:48:09Z QUIET_TIMEOUT tag=V9b_OVER-raft_log-r1 cpu_busy=61.4% load1=14.08
+05:48:51Z QUIET_OK tag=V9b_OVER-raft_log-r2 cpu_busy=29.0% load1=13.91
+05:50:26Z QUIET_TIMEOUT tag=V9b_OVER-raft_log-r3 cpu_busy=44.2% load1=11.68
+V9b_OVER_END raft_log 05:50:52Z  05:50:52 up 23:18,  0 users,  load average: 25.11, 18.92, 21.44
+V9b_OVER_START gateway_mesh 05:50:52Z  05:50:52 up 23:18,  0 users,  load average: 25.11, 18.92, 21.44
+05:52:07Z QUIET_TIMEOUT tag=V9b_OVER-gateway_mesh-r1 cpu_busy=66.1% load1=23.06
+05:53:42Z QUIET_TIMEOUT tag=V9b_OVER-gateway_mesh-r2 cpu_busy=72.4% load1=16.30
+05:55:18Z QUIET_TIMEOUT tag=V9b_OVER-gateway_mesh-r3 cpu_busy=84.6% load1=14.25
+V9b_OVER_END gateway_mesh 05:55:42Z  05:55:42 up 23:23,  0 users,  load average: 24.41, 19.74, 21.14
+V9b_OVER_START gateway_mesh_hol 05:55:42Z  05:55:42 up 23:23,  0 users,  load average: 24.41, 19.74, 21.14
+05:57:00Z QUIET_TIMEOUT tag=V9b_OVER-gateway_mesh_hol-r1 cpu_busy=95.0% load1=29.79
+05:58:38Z QUIET_TIMEOUT tag=V9b_OVER-gateway_mesh_hol-r2 cpu_busy=99.1% load1=32.84
+06:00:19Z QUIET_TIMEOUT tag=V9b_OVER-gateway_mesh_hol-r3 cpu_busy=94.2% load1=36.88
+V9b_OVER_END gateway_mesh_hol 06:00:43Z  06:00:43 up 23:28,  0 users,  load average: 42.51, 31.70, 25.72
+V9_ALL_120_DONE 2026-12-07T06:00:43Z

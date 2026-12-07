@@ -73,10 +73,10 @@ func startPeerSender(port int, ch chan string, readyWg *sync.WaitGroup) {
 	for line := range ch {
 		sb.Reset()
 		sb.WriteString(line)
-		// Drain immediately available burst into one write syscall (natural batching)
+		// Drain immediately available burst into one write syscall (aligned cap: 64 msgs)
 		n := len(ch)
-		if n > 64 {
-			n = 64
+		if n > 63 {
+			n = 63
 		}
 		for i := 0; i < n; i++ {
 			sb.WriteString(<-ch)
@@ -181,8 +181,8 @@ func main() {
 								sb.Reset()
 								sb.WriteString(m)
 								n := len(s.ch)
-								if n > 32 {
-									n = 32
+								if n > 63 {
+									n = 63
 								}
 								for i := 0; i < n; i++ {
 									sb.WriteString(<-s.ch)
