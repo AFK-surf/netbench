@@ -1229,3 +1229,116 @@ Following a full side-by-side code audit of all 4 scenarios across `Elixir`, `Go
    - **Signal 1 — `normal/kv_cluster` bimodal drop (`51.0k`, `56.3k`, `127.1k` → median `56.3k`, `0.71× BEAM`, `0.49× Go`, `-33.1%` vs V12 `84.1k`)**: Independently observed on BOTH `pvg-office-1` (`57.6k [53.3k..74.5k]`) and quiet `pvg-office-2` (`r1=51.0k, r2=56.3k, r3=127.1k`, all 3 rounds quiet `cpu_busy 13%–26%`). When `beamc @ 4e1ec447` hits its fast regime (`r3`), it achieves **`127.1k` req/s & `P99 7.14 ms`** (faster than V11/V12!), but 2 of 3 rounds fell into a `~51–56k` slow regime (`P50 4.05–4.11 ms`, `P99 11.43–18.28 ms`). Likely linked to Stage 17's `yield_phase` throttling / `SeqCst` load wake fast-path or Stage 16's stale-LT guard under 16-core multi-shard concurrency.
    - **Signal 2 — `oversub4c/pubsub_mesh` throughput drop (`602.6k` V12 / `556.7k` V11 → `499.2k` V13, `-17.2%` vs V12, `0.86× BEAM`, `0.56× Go`)**: Independently observed on both `pvg-office-1` (`0.83× BEAM`) and quiet `pvg-office-2` (`499.2k [477.9k..574.6k]`). Notably, Remote P99 *improved* (`27.71 → 24.31 ms`, `3.78×` better than Go's `91.83 ms`), indicating Stage 17 (`PACKED_BYTES=6144` / `yield_phase` / `SeqCst` wake path) currently trades ~15–17% oversubscribed fan-out throughput for tighter remote tail latency.
 
+---
+
+## 18. Official V14 Benchmark — `AFK-surf/beamc @ 88e0c68c` (Stage 18B–20B: `#619`, `#626` `InlineSlabPool`, `#630` Stage 20A, `#632/#639/#641/#645`, `#644/#647` Stage 20B) Across All 6 Runtimes (2026-12-07)
+
+**Official V14** evaluates **`AFK-surf/beamc @ 88e0c68c0496d3f5f1f9693e80701530450753f5`** (matching `v2026.12.9 @ 841c0a78` `crates/`) on dedicated quiet `pvg-office-2` (**30/30 rounds inside `cpu_busy 0%–29%`**, zero `cargo` processes on `pvg-office-2`, exclusive `/tmp/beamc-bench.lock`, identical 6-runtime baseline `9e6a7ed` with OTP 29.1.2 / ERTS 17.1.1, Go 1.24.4, Pion `e5eaa5e0`, Node.js `v24.22.1`, Bun `1.4.5+a7733435c`, and C harness `d2a4486`).
+
+### 18.1 What Changed in `beamc` (`4e1ec447` → `88e0c68c`) & Build Footprint
+
+1. **Stage 18B (`#619`) & Stage 19 (`#626`)**: bounded `InlineSlabPool` allocator.
+2. **Stage 20A (`#630`)**: lock-free `poll(0)` + revert of `#609` `SeqCst` pre-read (targeting V13's `normal/kv_cluster` 2.5× bimodality and `oversub4c/pubsub_mesh` regression).
+3. **Runtime / Compiler Fast Paths**: `#632` `HDR_EXPORT` inline fast-path, `#639` exception `OnceLock` (160×), `#641/#645` connected UDP, and **Stage 20B (`#644/#647`)** lock-free single-slot direct handoff in `dirty.rs`.
+
+| Artifact | V13 (`4e1ec447`) | V14 (`88e0c68c`) | Delta | V14 SHA-256 (prefix) |
+|---|---:|---:|---:|---|
+| `libbeamrt.a` | 66,687,446 B (63.60 MB) | 68,035,554 B (64.88 MB) | +1.35 MB (+2.02%) | — |
+| `kv_cluster` ELF / `.text` | 19,220,608 / 10,832,989 B | 18,692,472 / 10,817,811 B | **-528.1 / -15.2 KB (-2.75%)** | `ff4b6c41b89f` |
+| `pubsub_mesh` ELF / `.text` | 19,191,936 / 10,811,087 B | 18,667,896 / 10,796,481 B | **-524.0 / -14.6 KB (-2.73%)** | `06db99131e27` |
+| `raft_log` ELF / `.text` | 19,220,608 / 10,832,180 B | 18,692,472 / 10,818,698 B | **-528.1 / -13.5 KB (-2.75%)** | `cf1e51217a59` |
+| `gateway_mesh` ELF / `.text` | 19,220,608 / 10,833,553 B | 18,696,568 / 10,818,961 B | **-524.0 / -14.6 KB (-2.73%)** | `8e41bd612aec` |
+
+- **Raw logs**: `docs/raw/build_metrics_v14_88e0c68c.log`, `docs/raw/host_v14_pvg2_88e0c68c.log`, `docs/raw/results_full_v14_norm_pvg2_88e0c68c.jsonl` (72 rows), `docs/raw/results_gw_hol_v14_norm_pvg2_88e0c68c.jsonl` (18 rows), `docs/raw/results_full_v14_oversub_pvg2_88e0c68c.jsonl` (72 rows), `docs/raw/results_gw_hol_v14_oversub_pvg2_88e0c68c.jsonl` (18 rows).
+- **Audit & Host Load**: **180/180 runs, 0 errors**, 100% pass on `xor_ok=true`, `idx_contiguous=true`, `cluster_cpuset` (`0-15`/`0-3`), `harness_cpuset` (`0-15`/`4-7`), `burners_alive` (`0`/`4`), `STRAY_BURNERS=0`, and SHA-256 verification. **30/30 rounds ran inside quiet `cpu_busy 0%–29%`** (`oversub4c` rounds `0%–14%` except one `29%`; total wall clock 7m55s).
+
+![V14 Stage 18B-20B Delta vs V12 and V13](charts/29_v14_stage20_vs_v12_v13_delta.png)
+
+![V14 6-Runtime Dual Regime Overview](charts/30_v14_6rt_dual_regime_overview.png)
+
+### 18.2 V14a `normal` Mode (`cpuset 0-15`, `burners=0`, 3-round alternating medians)
+
+| Scenario | Runtime | Throughput Median `[min..max]` | vs BEAM (V13→V14) | vs Go (V13→V14) | P50 / P99 / P99.9 | Cluster RSS | Cold Boot |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **1. KV** | BEAM | 88.6k `[75.6k..90.7k]` req/s | 1.00× | 0.62× | 2.51 / 9.15 / 13.00 ms | 186.0 MB | 548.3 ms |
+| | **beamc** | **123.5k** `[111.6k..123.5k]` req/s | 0.71→**1.39×** | 0.49→**0.86×** | 1.73 / 7.16 / 14.17 ms | 62.9 MB | 43.2 ms |
+| | Go 1.24 | 142.8k `[139.6k..178.8k]` req/s | 1.46→1.61× | 1.00× | 1.41 / 5.92 / 15.60 ms | 38.5 MB | **22.3 ms** |
+| | **Pion** | **201.1k** `[185.5k..242.9k]` req/s | 1.75→**2.27×** | 1.19→**1.41×** | **0.89 / 5.54 / 8.12 ms** | **9.4 MB** | 24.3 ms |
+| | Node 24 | 40.1k `[38.3k..46.1k]` req/s | 0.39→0.45× | 0.27→0.28× | 5.92 / 13.37 / 24.85 ms | 268.3 MB | 94.0 ms |
+| | Bun 1.4 | 45.2k `[44.2k..49.4k]` req/s | 0.54→0.51× | 0.37→0.32× | 5.29 / 12.78 / 17.18 ms | 219.0 MB | 33.1 ms |
+| **2. Pub/Sub** | BEAM | 1.05M `[906k..1.21M]` msg/s | 1.00× | 0.58× | 5.32 / 69.79(rem) ms | 160.6 MB | 207.3 ms |
+| | beamc | 1.45M `[1.18M..1.60M]` msg/s | 1.49→**1.38×** | 0.85→**0.81×** | 11.41 / 79.04(rem) ms | 81.0 MB | 32.3 ms |
+| | **Go 1.24** | **1.79M** `[1.06M..1.98M]` msg/s | 1.75→**1.71×** | 1.00× | 8.01 / 44.17(rem) ms | 169.8 MB | 22.7 ms |
+| | Pion | 1.37M `[515k..1.65M]` msg/s | 1.10→1.31× | 0.63→0.76× | 1.65 / 24.25(rem) ms | **10.1 MB** | 15.8 ms |
+| | Node 24 | 365.1k `[337k..406k]` msg/s | 0.31→0.35× | 0.18→0.20× | **1.63** / 20.07(rem) ms | 185.3 MB | 54.6 ms |
+| | Bun 1.4 | 422.3k `[233k..445k]` msg/s | 0.38→0.40× | 0.22→0.24× | 1.74 / **12.94(rem)** ms | 159.7 MB | **11.8 ms** |
+| **3. Raft** | BEAM | 84.3k `[69.0k..89.4k]` ops/s | 1.00× | 0.61× | 0.65 / 3.79 / 13.77 ms | 160.1 MB | 291.4 ms |
+| | **beamc** | **132.6k** `[98.9k..143.9k]` ops/s | 1.38→**1.57×** | 1.00→**0.96×** | 0.44 / **1.23** / 7.02 ms | 87.9 MB | 42.8 ms |
+| | **Go 1.24** | **137.7k** `[124.7k..161.3k]` ops/s | 1.38→**1.63×** | 1.00× | **0.34** / 3.07 / 7.16 ms | 53.5 MB | 23.6 ms |
+| | Pion | 111.6k `[88.7k..114.3k]` ops/s | 1.60→1.32× | 1.16→0.81× | 0.52 / 3.26 / **6.29 ms** | **32.2 MB** | **22.1 ms** |
+| | Node 24 | 36.1k `[34.9k..46.3k]` ops/s | 0.49→0.43× | 0.35→0.26× | 1.46 / 4.31 / 13.63 ms | 266.2 MB | 84.0 ms |
+| | Bun 1.4 | 35.1k `[35.0k..53.2k]` ops/s | 0.57→0.42× | 0.41→0.26× | 1.30 / 7.24 / 20.26 ms | 179.9 MB | 32.5 ms |
+| **4a. Gateway** | BEAM | 46.7k `[46.1k..68.9k]` req/s | 1.00× | 0.44× | 2.00 / 10.18 / 16.93 ms (Heavy P99 13.7 ms) | 177.0 MB | 306.4 ms |
+| | beamc | 86.7k `[63.6k..103.2k]` req/s | 1.62→**1.86×** | 0.96→0.82× | 1.26 / 5.17 / **7.38 ms** (Heavy P99 6.4 ms) | 61.3 MB | 44.3 ms |
+| | Go 1.24 | 105.3k `[79.5k..109.5k]` req/s | 1.68→2.25× | 1.00× | 0.96 / 6.03 / 9.88 ms (Heavy P99 6.0 ms) | 35.2 MB | **22.8 ms** |
+| | **Pion** | **112.1k** `[109.2k..168.9k]` req/s | 2.29→**2.40×** | 1.36→**1.06×** | **0.84 / 4.68** / 9.56 ms (Heavy P99 **5.5 ms**) | **7.6 MB** | **22.8 ms** |
+| | Node 24 | 22.5k `[20.2k..25.8k]` req/s | 0.38→0.48× | 0.22→0.21× | 5.37 / 11.46 / 14.16 ms (Heavy P99 14.7 ms) | 386.6 MB | 116.3 ms |
+| | Bun 1.4 | 34.4k `[28.6k..37.0k]` req/s | 0.54→0.74× | 0.32→0.33× | 3.45 / 13.03 / 23.95 ms (Heavy P99 9.2 ms) | 250.1 MB | 32.9 ms |
+| **4b. HoL** (2M, 3r) | BEAM | 13.8k `[13.1k..15.9k]` req/s | 1.00× | 0.37× | Fast 2.16 / 40.65 / 46.93 ms (Heavy P99 176.0 ms) | 171.7 MB | 375.7 ms |
+| | **beamc** | **40.4k** `[35.5k..40.9k]` req/s | 2.51→**2.94×** | 1.13→**1.09×** | Fast **0.56 / 2.76 / 3.54 ms** (Heavy P99 82.7 ms) | 56.4 MB | 43.3 ms |
+| | Go 1.24 | 37.1k `[22.7k..37.2k]` req/s | 2.21→2.70× | 1.00× | Fast 1.85 / 15.18 / 22.07 ms (Heavy P99 20.6 ms) | 25.4 MB | 22.8 ms |
+| | Pion | 38.9k `[38.1k..39.1k]` req/s | 2.22→2.83× | 1.00→1.05× | Fast 2.60 / 10.43 / 12.47 ms (Heavy P99 14.0 ms) | **7.8 MB** | **22.7 ms** |
+| | Node 24 | 10.0k `[5.8k..10.3k]` req/s | 0.61→0.73× | 0.28→0.27× | Fast 6.82 / 52.47 / 65.82 ms (Heavy P99 73.5 ms) | 372.0 MB | 116.4 ms |
+| | Bun 1.4 | 32.3k `[23.7k..34.5k]` req/s | 1.53→2.35× | 0.69→0.87× | Fast 3.49 / 10.01 / 15.42 ms (Heavy P99 **12.5 ms**) | 197.8 MB | 32.6 ms |
+
+### 18.3 V14b `oversub4c` Mode (`taskset -c 0-3` + 4 live `cpu_burner`s; harness on `4-7`, 3-round alternating medians)
+
+| Scenario | Runtime | Throughput Median `[min..max]` | vs BEAM (V13→V14) | vs Go (V13→V14) | P50 / P99 / P99.9 | Cluster RSS | Cold Boot |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **1. KV** | BEAM | 34.2k `[33.3k..37.7k]` req/s | 1.00× | 0.56× | 7.25 / 17.76 / 23.26 ms | 182.4 MB | 5,053.1 ms |
+| | beamc | 52.3k `[45.9k..55.8k]` req/s | 1.43→**1.53×** | 0.89→**0.86×** | 4.11 / 15.15 / 19.69 ms | 67.3 MB | 64.2 ms |
+| | Go 1.24 | 60.9k `[60.3k..61.7k]` req/s | 1.62→1.78× | 1.00× | 3.26 / 15.55 / 22.52 ms | 40.2 MB | 33.6 ms |
+| | **Pion** | **114.3k** `[108.5k..133.5k]` req/s | 3.11→**3.34×** | 1.92→**1.88×** | **1.47 / 9.80 / 15.79 ms** | **10.2 MB** | **22.8 ms** |
+| | Node 24 | 34.2k `[29.3k..38.5k]` req/s | 0.87→1.00× | 0.54→0.56× | 6.83 / 18.95 / 27.10 ms | 285.8 MB | 125.2 ms |
+| | Bun 1.4 | 42.3k `[40.9k..43.0k]` req/s | 1.13→1.24× | 0.69→0.69× | 5.62 / 16.11 / 19.74 ms | 219.7 MB | 54.9 ms |
+| **2. Pub/Sub** | BEAM | 707.8k `[692k..710k]` msg/s | 1.00× | 0.65× | 8.02 / 34.71(rem) ms | 177.0 MB | 2,921.5 ms |
+| | **beamc** | **654.9k** `[655k..669k]` msg/s | 0.86→**0.93×** | 0.56→**0.61×** | 4.05 / 25.58(rem) ms | 68.7 MB | 33.7 ms |
+| | **Go 1.24** | **1.08M** `[1.01M..1.15M]` msg/s | 1.54→**1.53×** | 1.00× | 7.92 / 61.38(rem) ms | 197.7 MB | 22.7 ms |
+| | Pion | 985.4k `[847k..991k]` msg/s | 1.39→1.39× | 0.90→0.91× | 2.57 / 15.73(rem) ms | **14.8 MB** | **22.2 ms** |
+| | Node 24 | 370.0k `[353k..402k]` msg/s | 0.53→0.52× | 0.34→0.34× | 2.25 / **10.09(rem)** ms | 196.1 MB | 63.3 ms |
+| | Bun 1.4 | 402.3k `[368k..445k]` msg/s | 0.45→0.57× | 0.29→0.37× | **2.22** / 10.59(rem) ms | 161.3 MB | 32.7 ms |
+| **3. Raft** | BEAM | 27.2k `[26.3k..29.1k]` ops/s | 1.00× | 0.58× | 1.24 / 10.23 / 13.53 ms | 155.4 MB | 6,351.3 ms |
+| | beamc | 44.4k `[38.9k..44.9k]` ops/s | 1.75→**1.63×** | 0.92→**0.95×** | 0.88 / 7.84 / 11.23 ms | 87.7 MB | 63.2 ms |
+| | Go 1.24 | 46.8k `[43.5k..51.8k]` ops/s | 1.89→1.72× | 1.00× | 0.76 / 7.96 / 11.64 ms | 53.7 MB | **23.1 ms** |
+| | **Pion** | **59.5k** `[59.4k..68.2k]` ops/s | 2.18→**2.18×** | 1.16→**1.27×** | **0.54 / 6.98 / 9.96 ms** | **34.1 MB** | 23.2 ms |
+| | Node 24 | 26.6k `[23.8k..27.1k]` ops/s | 1.03→0.98× | 0.54→0.57× | 2.07 / 8.43 / 14.31 ms | 270.8 MB | 115.4 ms |
+| | Bun 1.4 | 31.9k `[28.0k..34.4k]` ops/s | 1.35→1.17× | 0.71→0.68× | 1.76 / 8.66 / 10.18 ms | 179.6 MB | 44.3 ms |
+| **4a. Gateway** | BEAM | 17.1k `[16.5k..19.5k]` req/s | 1.00× | 0.59× | 7.49 / 15.92 / 19.39 ms (Heavy P99 18.8 ms) | 177.2 MB | 5,370.1 ms |
+| | beamc | 28.6k `[28.1k..29.9k]` req/s | 1.77→**1.67×** | 1.05→**0.99×** | 3.81 / 11.81 / 16.30 ms (Heavy P99 13.9 ms) | 67.0 MB | 63.5 ms |
+| | Go 1.24 | 28.9k `[26.9k..29.7k]` req/s | 1.69→1.69× | 1.00× | 3.71 / 13.25 / 17.22 ms (Heavy P99 14.1 ms) | 37.2 MB | 32.1 ms |
+| | **Pion** | **43.3k** `[43.0k..43.8k]` req/s | 2.36→**2.53×** | 1.40→**1.50×** | **2.37 / 9.61 / 13.37 ms** (Heavy P99 **10.1 ms**) | **8.7 MB** | **22.6 ms** |
+| | Node 24 | 11.5k `[10.7k..11.9k]` req/s | 0.60→0.67× | 0.36→0.40× | 10.35 / 26.09 / 34.08 ms (Heavy P99 31.3 ms) | 392.6 MB | 228.1 ms |
+| | Bun 1.4 | 19.1k `[17.1k..19.1k]` req/s | 0.88→1.12× | 0.52→0.66× | 6.44 / 15.18 / 20.06 ms (Heavy P99 16.7 ms) | 233.2 MB | 74.5 ms |
+| **4b. HoL** (2M, 3r) | BEAM | 7,218 `[6.7k..7.9k]` req/s | 1.00× | 0.61× | Fast 13.31 / 45.26 / 59.48 ms (Heavy P99 164.8 ms) | 171.6 MB | 4,781.6 ms |
+| | **beamc** | **12.1k** `[11.7k..12.2k]` req/s | 2.06→**1.67×** | 1.06→**1.02×** | Fast **3.66 / 23.71 / 29.47 ms** (Heavy P99 197.8 ms) | 61.9 MB | 64.5 ms |
+| | Go 1.24 | 11.8k `[9.7k..11.8k]` req/s | 1.94→1.63× | 1.00× | Fast 9.06 / 36.99 / 48.29 ms (Heavy P99 41.1 ms) | 27.2 MB | **23.0 ms** |
+| | **Pion** | **12.8k** `[11.4k..12.9k]` req/s | 2.36→**1.77×** | 1.21→**1.09×** | Fast 8.06 / 31.42 / 35.26 ms (Heavy P99 40.2 ms) | **8.8 MB** | 23.4 ms |
+| | Node 24 | 3,684 `[3.3k..3.9k]` req/s | 0.65→0.51× | 0.33→0.31× | Fast 19.43 / 146.84 / 186.65 ms (Heavy P99 200.3 ms) | 379.0 MB | 220.3 ms |
+| | Bun 1.4 | 9,634 `[9.3k..10.3k]` req/s | 1.53→1.33× | 0.79→0.82× | Fast 12.06 / 29.99 / 38.46 ms (Heavy P99 **36.0 ms**) | 199.3 MB | 73.5 ms |
+
+### 18.4 V14 Hard Acceptance Gate Verdicts & Highlights
+
+1. **Gate 1 — Stage 20A (`#630`) Acceptance**: **✅ PASS**
+   - **`normal/kv_cluster` 2.5× bimodal completely eliminated**: V13 `[51.0k, 56.3k, 127.1k]` → V14 **`[123.5k, 111.6k, 123.5k]`** (median **`123.5k`**, **`+119.4%` vs V13**, **`+46.9%` vs V12**, `1.39× BEAM / 0.86× Go`, P99 `7.16 ms`).
+   - **`oversub4c/pubsub_mesh` recovered to all-time `beamc` high**: V13 `499.2k` → V14 **`654.9k`** (`[654.9k..669.4k]`, **`+31.2%` vs V13**, **`+8.7%` vs V12**, `0.93× BEAM / 0.61× Go`, Remote P99 `25.58 ms` vs BEAM `34.71 ms` & Go `61.38 ms`).
+2. **Gate 2 — `#626` (`InlineSlabPool`) Stop-Loss Gate (`< 100 MB` RSS & no cell `>= 3%` regression vs V13)**: **✅ RSS PASS / ⚠️ THROUGHPUT FLAG ON 2 CELLS (1 Genuine, 1 Borderline)**
+   - **Multi-threaded Peak RSS `< 100 MB`**: **✅ PASS (10/10 medians AND 30/30 individual runs `< 100 MB`)** — 5-scenario mean **`69.9 MB` normal / `70.5 MB` oversub4c** (beating Go's `71.2 MB` in `oversub4c`!), highest median **`87.9 MB`** (`normal/raft_log`, max across all 30 individual runs **`93.0 MB`**).
+   - **Throughput `>= 3%` regression vs V13**:
+     - **Genuine trigger — `normal/pubsub_mesh` (`1,711k → 1,448k`, `-15.4%` abs vs V13 / `-18.6%` vs V12; `vs BEAM 1.49×→1.38×`, `vs Go 0.85×→0.81× [-5.1%]`; Remote P99 `25.60 → 79.04 ms`)**: While `r3` dipped across all runtimes, in clean `r2` (`Go 1.79M / remP99 44.2ms`, `Pion 1.37M / remP99 15.9ms`), `beamc` dropped to `1.45M` with Remote P99 spiking to `79.04 ms` (and `r1=1.60M` was `-9.4%` below V13 `r1=1.76M`). Recommended action: run a quick targeted ABBA bisect on `normal/pubsub_mesh` isolating `#626` vs `#630` before deciding whether to revert `#626`.
+     - **Borderline / host-matched — `oversub4c/raft_log` (`46.6k → 44.4k`, `-4.7%` abs vs V13)**: Go dropped `-7.1%` (`50.4k → 46.8k`) in the exact same rounds, so **`beamc/Go` actually improved (`0.92× → 0.95×`, `+2.7%`)** and `beamc` beat Go on both P99 (`7.84 vs 7.96 ms`) and P99.9 (`11.23 vs 11.64 ms`).
+3. **Additional V14 All-Time Records**:
+   - **`normal/gateway_mesh_hol`**: **`40,421 req/s` (`2.94× BEAM / 1.09× Go / 1.04× Pion`, #1 overall)** with **Fast P50/P99/P99.9 = `0.56 / 2.76 / 3.54 ms`** (**`3.78×` tighter Fast P99 than Pion, `5.50×` tighter than Go, `14.7×` tighter than BEAM**!).
+   - **`normal/raft_log`**: **`132,573 ops/s` (`+54.0%` vs V13, `1.57× BEAM / 0.96× Go / 1.19× Pion`)** with **P99 `1.23 ms` (`r3=1.15 ms`) — #1 across all 6 runtimes** (`2.50×` tighter than Go `3.07 ms`).
+   - **AOT ELF binary size**: shrunk **`-524 to -528 KB` (`-2.75%`)** across all 4 binaries (`19.22 → 18.69 MB`).
+
+
