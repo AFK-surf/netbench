@@ -40,14 +40,14 @@ OUT_JSONL="${OUT_JSONL:-$ROOT/results_raw.jsonl}"
 rm -f "$OUT_JSONL"
 
 SCENARIOS=(kv_cluster pubsub_mesh raft_log gateway_mesh)
-RUNTIMES=(beam beamc go pion)
+RUNTIMES=(beam beamc go pion node bun)
 
 echo "=== 5. Running benchmarks (rounds=$ROUNDS, workers=$WORKERS, quick=${QUICK:-no}) ==="
 for sc in "${SCENARIOS[@]}"; do
   for r in $(seq 1 "$ROUNDS"); do
     # Rotate starting runtime each round to cancel thermal/load drift
-    for idx in 0 1 2 3; do
-      rt="${RUNTIMES[$(((idx + r - 1) % 4))]}"
+    for idx in 0 1 2 3 4 5; do
+      rt="${RUNTIMES[$(((idx + r - 1) % 6))]}"
       echo "--- [$sc] round $r/$ROUNDS runtime=$rt ---" >&2
       line=$(python3 "$ROOT/scripts/run_one.py" "$sc" "$rt" "$WORKERS" $QUICK)
       echo "$line"

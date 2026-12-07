@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Unified multi-process distributed cluster runner for netbench.
-Launches all nodes of a scenario for a given runtime (beam | beamc | go | pion),
+Launches all nodes of a scenario for a given runtime (beam | beamc | go | pion | node | bun),
 enforces strict CLI flags with canonical --regime normal|oversub4c,
 waits deterministically for ready files, executes the neutral C load harness,
 collects exact per-node kernel Peak RSS (os.wait4 ru_maxrss) + harness JSON +
@@ -23,7 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 VALID_SCENARIOS = ("kv_cluster", "pubsub_mesh", "raft_log", "gateway_mesh", "gateway_mesh_hol")
-VALID_RUNTIMES = ("beam", "beamc", "go", "pion")
+VALID_RUNTIMES = ("beam", "beamc", "go", "pion", "node", "bun")
 VALID_REGIMES = ("normal", "oversub4c")
 
 OVERSUB_CLUSTER_CPUSET = "0-3"
@@ -96,6 +96,10 @@ def sut_binary_path(runtime: str, scenario: str) -> Path:
             "gateway_mesh": "Elixir.GatewayMesh.beam",
         }
         return ROOT / "impl" / "elixir" / "ebin" / mod_map[impl_sc]
+    elif runtime == "node":
+        return ROOT / "impl" / "node" / f"{impl_sc}.mjs"
+    elif runtime == "bun":
+        return ROOT / "impl" / "bun" / f"{impl_sc}.js"
     raise ValueError(f"unknown runtime: {runtime}")
 
 
@@ -113,6 +117,14 @@ def node_cmd(runtime: str, scenario: str, args: list[str], workers: int) -> tupl
         env["BEAMRT_SCHEDULERS"] = str(workers)
         bin_path = ROOT / "impl" / "elixir" / "bin_aot" / impl_sc
         return [str(bin_path)] + args, env
+    elif runtime == "node":
+        node_bin = env.get("NODE_BIN", "node")
+        script_path = ROOT / "impl" / "node" / f"{impl_sc}.mjs"
+        return [node_bin, str(script_path)] + args, env
+    elif runtime == "bun":
+        bun_bin = env.get("BUN_BIN", "bun")
+        script_path = ROOT / "impl" / "bun" / f"{impl_sc}.js"
+        return [bun_bin, str(script_path)] + args, env
     elif runtime == "beam":
         mod_map = {
             "kv_cluster": "Elixir.KvCluster",

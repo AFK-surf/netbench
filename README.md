@@ -1,6 +1,6 @@
 # netbench — Distributed Network Benchmark Suite
 
-Realistic multi-node distributed network benchmarks comparing **Elixir-on-BEAM (OTP 29)**, **Elixir-on-beamc-AOT**, **Go (1.24)**, and **Pion (Native QBE + epoll)** over real TCP clusters driven by neutral C (`-O2`, `epoll`/`pthread`) load generators.
+Realistic multi-node distributed network benchmarks comparing **Elixir-on-BEAM (OTP 29)**, **Elixir-on-beamc-AOT**, **Go (1.24)**, **Pion (Native QBE + epoll)**, **Node.js (v24)**, and **Bun (1.4)** over real TCP clusters driven by neutral C (`-O2`, `epoll`/`pthread`) load generators.
 
 - **Design & Wire Protocols**: [`docs/DESIGN.md`](docs/DESIGN.md)
 - **Full Benchmark Report & Analysis**: [`docs/REPORT.md`](docs/REPORT.md)
@@ -36,11 +36,13 @@ export PIONC=/path/to/pionc
 export PION_RT_LIB=/path/to/libpionrt.a
 export PION_QBE=/path/to/qbe
 export ERL_BIN=/path/to/otp-29/bin/erl
+export NODE_BIN=/path/to/node
+export BUN_BIN=/path/to/bun
 
-# Quick smoke run (all 16 combinations):
+# Quick smoke run (all 6 runtimes x 4 scenarios):
 bash scripts/run_all.sh --quick
 
-# Full 3-round interleaved benchmark (48 cluster runs, 4 workers/node):
+# Full 3-round interleaved benchmark (72 normal runs + HoL, 4 workers/node):
 bash scripts/run_all.sh 3 4
 
 # Regenerate PNG charts (requires chromium):
