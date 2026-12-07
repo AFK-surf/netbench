@@ -1,0 +1,122 @@
+=== BUILD METRICS v8 (2026-12-07T03:27:40Z) ===
+ 03:27:40 up 10:39,  0 users,  load average: 11.18, 14.96, 16.52
+--- 1. Pull & build beamc @ fe46a611 ---
+beamc_commit=fe46a611dafffd27e81df50409a8986dfe53cbc4
+fe46a61 opt(beamc-core): propagate facts, unbox, and specialize integer bitwise ops (#577)
+d8ce5f7 Preserve protected call shapes and compose landing slots (#576)
+8e5574c perf(beamrt): Wave 3D-63 Stage 10 — stamp netpoller wake_at_ns before socket delivery to stop false oversubscription backoff (#575)
+f75414e Audit Lean proof reachability and add a local build gate (#572)
+383f8b8 Connect relocated BEAM landings to production unwind (#574)
+0bc0009 Preserve saved BEAM frames through optimizer stages (#573)
+8129f28 perf(beamrt): Wave 3D-63 Stage 9 — direct PortTable fast paths and batched HeapFrag recycling (#571)
+054d43c perf(beamrt): Wave 3D-33F Stage 4A release outgrown/exited large heap blocks immediately (-20.9 MiB Peak RSS) (#569)
+   Compiling beamc-core v0.1.0 (/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/beamc/crates/beamc-core)
+   Compiling beamc-driver v0.1.0 (/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/beamc/crates/beamc-driver)
+   Compiling beamc-oracle v0.1.0 (/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/beamc/crates/beamc-oracle)
+   Compiling beamrt v0.1.0 (/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/beamc/crates/beamrt)
+    Finished `release` profile [optimized] target(s) in 1m 33s
+beamc_toolchain_build_ms=93841
+libbeamrt_bytes=66316962
+--- 2. Pull & build pion @ latest ---
+pion_commit=e5eaa5e0c82ea9c66d0163b7a7ed7a66022477f0
+e5eaa5e fix(pir): forbid tuple-match fusion when arm bodies reference scrutinee tmp (#441)
+883f940 feat(pir): close remaining PIR gaps (FixedArray.fill, EInterp, xpkg impl/priv mono, erased-poly DFn) (#439)
+92c24e1 fix(types): prevent unify_tparams from overwriting rigid caller TParam or incompatible unresolved bindings (#437)
+2a516be feat(pir): P5-3B migrate DImpl, QbeMonoReq, DExternFn, DConst, DTest, DBench, and TDynTrait to PIR (#436)
+b954c78 feat(lang): explicit single-symbol re-exports `pub use pkg::Symbol [as Alias]` (#435)
+libpionrt.a (Linux/x86_64): 61476 bytes
+=== [1/9] Build QBE + Runtime ===
+Using pre-built /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/out/qbe (PION_SKIP_QBE_BUILD=1)
+Using pre-verified /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/out/libpionrt.a (PION_SKIP_RT_TEST=1)
+=== [2/9] Stage 0: Bootstrap Seed -> out/pionc0 (zero MoonBit, pure C + QBE) ===
+Stage 0 (pionc0): build=3931 ms, size=8129752 bytes
+=== [3/9] Stage 1: pionc0 -> out/pionc1 (fresh CAS) ===
+Stage 1 (pionc1): build=7925 ms, stage1.ssa=1939374 lines (48366589 bytes), binary=8305496 bytes
+=== [4/9] Stage 2: pionc1 -> out/pionc2 (fresh CAS, pure pion native + multicore) ===
+Stage 2 (pionc2): build=8299 ms, stage2.ssa=1631886 lines (42076018 bytes), binary=8235960 bytes
+=== [5/9] Fixed-Point Proof ===
+Stage 1 (seed) != Stage 2 (new codegen); running Stage 3 (pionc2 -> pionc3) to verify Stage 2 == Stage 3 fixed-point
+4d15d8c0c2b79e72f4eb523d54973886870f3ffd40b73d094fef53df9e6e4bab  /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/out/stage2.ssa
+4d15d8c0c2b79e72f4eb523d54973886870f3ffd40b73d094fef53df9e6e4bab  /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/out/stage3.ssa
+SSA fixed-point (Stage 2 == Stage 3): BIT-FOR-BIT IDENTICAL
+=== [6/9] Standalone pionc2 Gate: Compiler Core Unit Tests (pionc2 test compiler/src/core) ===
+[SUMMARY] pionc2 test --json compiler/src/core -> ok=True passed=746 failed=0 total=746
+=== [7/9] Standalone pionc2 Gate: Self-check + All Frontend Fixtures ===
+pionc2 check compiler/src/core -> {"ok":true,"diagnostics":[]}
+pionc2 check core + cli        -> {"ok":true,"diagnostics":[]}
+ok_full.pion -> {"ok":true,"diagnostics":[]}
+ok_verify_mut.pion -> {"ok":true,"diagnostics":[]}
+err_parse.pion -> {"ok":false,"diagnostics":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_parse.pion","line":3,"col":1,"code":"E_PARSE","message":"expected expression, found `}`","expected":"expression","found":"}","fixit":"provide a valid expression"},{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_parse.pion","line":1,"col":1,"code":"E_TYPE_MISMATCH","message":"function `broken` body type does not match declared return type","expected":"Int","found":"Unit","fixit":"return a value of type `Int`","edits":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_parse.pion","line":1,"col":27,"end_line":1,"end_col":30,"replacement":"Unit","applicability":"machine"}]}]} (rc=1)
+err_missing_type.pion -> {"ok":false,"diagnostics":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_missing_type.pion","line":1,"col":20,"code":"E_MISSING_TYPE","message":"missing explicit type annotation on parameter `x` of `missing_sig`","expected":"explicit parameter type","found":"missing","fixit":"add `: Type` to parameter `x`"},{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_missing_type.pion","line":1,"col":32,"code":"E_MISSING_TYPE","message":"missing explicit return type on function `missing_sig`","expected":"explicit return type `-> Type`","found":"missing","fixit":"add `-> ReturnType` to `missing_sig`"}]} (rc=1)
+err_type_mismatch.pion -> {"ok":false,"diagnostics":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_type_mismatch.pion","line":2,"col":3,"code":"E_TYPE_MISMATCH","message":"type mismatch in `let x`","expected":"Int","found":"String","fixit":"change the initializer or the type annotation to `Int`"}]} (rc=1)
+err_non_exhaustive.pion -> {"ok":false,"diagnostics":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_non_exhaustive.pion","line":8,"col":3,"code":"E_NON_EXHAUSTIVE","message":"non-exhaustive `match` on `Phase`: missing Run","expected":"exhaustive match","found":"missing Run","fixit":"add missing match arm(s): Run => ...","edits":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_non_exhaustive.pion","line":9,"col":5,"end_line":9,"end_col":5,"replacement":"Run => panic(\"unhandled Run\")\n    ","applicability":"maybe"}]}]} (rc=1)
+err_not_send.pion -> {"ok":false,"diagnostics":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_not_send.pion","line":5,"col":15,"code":"E_NOT_SEND","message":"cannot capture mutable variable `counter` inside `spawn`","expected":"Send","found":"mut Int","fixit":"wrap `counter` in `Mutex::new(...)` or `AtomicInt::new(...)`","edits":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_not_send.pion","line":2,"col":21,"end_line":2,"end_col":21,"replacement":"Mutex::new(","applicability":"maybe"},{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_not_send.pion","line":2,"col":22,"end_line":2,"end_col":22,"replacement":")","applicability":"maybe"}]}]} (rc=1)
+err_use_after_move.pion -> {"ok":false,"diagnostics":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_use_after_move.pion","line":5,"col":3,"code":"E_USE_AFTER_MOVE","message":"use of moved value `xs`","expected":"live binding","found":"moved variable `xs`","fixit":"do not use `xs` after `move`, or pass a separate value"}]} (rc=1)
+err_capability_missing.pion -> {"ok":false,"diagnostics":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_capability_missing.pion","line":2,"col":13,"code":"E_CAPABILITY_MISSING","message":"calling `io_println` requires a `World` capability in scope","expected":"World","found":"none","fixit":"add `world : World` parameter to the enclosing function","edits":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_capability_missing.pion","line":1,"col":16,"end_line":1,"end_col":16,"replacement":"world : World","applicability":"maybe"}]}]} (rc=1)
+err_verify_unsupported.pion -> {"ok":false,"diagnostics":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_verify_unsupported.pion","line":3,"col":3,"code":"E_VERIFY_UNSUPPORTED","message":"`Double` literal is not supported in `#verify` function `mean`","expected":"bit-pattern primitive (`Double::from_bits` / `reinterpret_as_double`)","found":"Double literal","fixit":"construct `Double` from its IEEE-754 bit pattern with `Double::from_bits(...)`"}]} (rc=1)
+err_verify_move.pion -> {"ok":false,"diagnostics":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_verify_move.pion","line":8,"col":3,"code":"E_VERIFY_MOVE","message":"use of moved `Unique` value `a` in `#verify` function `twice`","expected":"live binding","found":"moved `a`","fixit":"use `a.copy()` where it was moved, or reassign `a` before this use"}]} (rc=1)
+err_verify_borrow_escape.pion -> {"ok":false,"diagnostics":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_verify_borrow_escape.pion","line":3,"col":3,"code":"E_VERIFY_BORROW_ESCAPE","message":"read-only `Unique` value `a` cannot escape (stored, returned, or bound by `let`) in `#verify` function `leak`","expected":"read / pass on read-only","found":"escape of `a`","fixit":"use `a.copy()` to take an owned copy, or declare the parameter `mut`"}]} (rc=1)
+err_verify_mut_escape.pion -> {"ok":false,"diagnostics":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_verify_mut_escape.pion","line":3,"col":3,"code":"E_VERIFY_MUT_ESCAPE","message":"`mut` parameter `a` cannot escape (stored, returned, or bound by `let`) in `#verify` function `steal`","expected":"in-place use of the `mut` parameter","found":"escape of `a`","fixit":"use `a.copy()` to take an owned copy"}]} (rc=1)
+err_verify_aliasing.pion -> {"ok":false,"diagnostics":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_verify_aliasing.pion","line":7,"col":14,"code":"E_VERIFY_ALIASING","message":"arguments `v` and `v` of call to `two` overlap: a `mut` argument must not alias another argument of the same call","expected":"disjoint argument places","found":"v / v","fixit":"pass disjoint places (distinct fields are fine), or copy one side into a local first"}]} (rc=1)
+err_verify_closure_capture.pion -> {"ok":false,"diagnostics":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_verify_closure_capture.pion","line":4,"col":25,"code":"E_VERIFY_CLOSURE_CAPTURE","message":"closure in `#verify` function `count` captures `n` (a mutable binding)","expected":"immutable `Copy` capture","found":"n","fixit":"pass `n` to the closure as a parameter, or capture an immutable `Copy` value"}]} (rc=1)
+err_verify_unverified_callee.pion -> {"ok":false,"diagnostics":[{"file":"/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/tools/pion/tests/frontend/err_verify_unverified_callee.pion","line":7,"col":8,"code":"E_VERIFY_UNVERIFIED_CALLEE","message":"`#verify` function `checked` calls unverified function `err_verify_unverified_callee::plain`","expected":"`#verify` or `#verify_opaque` callee","found":"err_verify_unverified_callee::plain","fixit":"mark `err_verify_unverified_callee::plain` with `#verify` (checked) or `#verify_opaque` (trusted boundary)"}]} (rc=1)
+extract-lean tests/lean/algos -> {"ok":true,"out":"/tmp/tmp.l2tmUk9VFu/lean_extract","packages":[{"name":"vlib","lean_mod":"Vlib","files":["Vlib/Types.lean","Vlib/Funs.lean","Vlib/FunsExternal_Template.lean","Vlib/FunsExternal.lean"],"types":1,"funs":11,"externals":["opaque_len"]},{"name":"algos","lean_mod":"Algos","files":["Algos/Types.lean","Algos/Funs.lean","Algos/FunsExternal_Template.lean","Algos/FunsExternal.lean"],"types":8,"funs":33,"externals":[]}]}
+pionc2 extract-lean --json: PASS
+pionc2 query defs/sig/callers/deps --json: PASS
+pionc2 emit-sig byte-for-byte stability: PASS
+=== [8/9] Standalone pionc2 Gate: All E2E Tests (hello / adt_generics / multicore_bench / contracts) ===
+hello.pion (pionc2): cold build=78 ms, binary=38848 bytes, output='hello pion'
+ast=49
+box=boxed:42
+arr=28,len=3,cplen=5
+map=100,has_beta=false,cp_beta=200,len=2
+sb=pion-ok
+clo=43
+i32wrap=true
+multicore_bench: skipped (PION_SKIP_BENCH=1)
+scripts/bootstrap.sh: line 411: 782779 Aborted                 "$TMP_DIR/contracts_dev" 2> /dev/null
+contracts dev exit code: 134 (expected non-zero)
+contracts --release output: 'release ok'
+=== [9/9] Standalone pionc2 Gate: Global CAS + Incremental Speed + LRU Eviction + Zero target/ ===
+CAS timing (pionc2): cold=56ms, hot=20ms, body-edit-incr=49ms
+Source dir files before='main.pion ' after='main.pion '
+LRU eviction test (5 builds, 4KB cap): index entries=1, obj files=0
+=== SUMMARY ===
+Stage 0 (pionc0): 3931 ms | 8129752 bytes
+Stage 1 (pionc1): 7925 ms | 8305496 bytes | stage1.ssa=1939374 lines
+Stage 2 (pionc2): 8299 ms | 8235960 bytes | stage2.ssa=1631886 lines
+Core unit tests : [SUMMARY] pionc2 test --json compiler/src/core -> ok=True passed=746 failed=0 total=746
+ALL 9 PURE-PION BOOTSTRAP & STANDALONE PIONC2 GATES PASSED!
+pion_toolchain_build_ms=45604
+libpionrt_bytes=61476
+--- 3. Build netbench binaries (fresh beamc cache) ---
+[pir] hits=48 fallbacks=0
+pion_build_kv_cluster_ms=87 size=98312 stripped=80944
+[pir] hits=11 fallbacks=0
+pion_build_pubsub_mesh_ms=85 size=72568 stripped=56352
+[pir] hits=16 fallbacks=0
+pion_build_raft_log_ms=78 size=79056 stripped=64432
+[pir] hits=55 fallbacks=0
+pion_build_gateway_mesh_ms=86 size=107912 stripped=89136
+beamc: tree-shook 497 -> 372 modules (pruned 125), 23187 -> 21256 candidate functions (up to 1931 prunable)
+beamc: compiled 372 modules (pruned 1931 functions, 10719378 bytes .text, 154590 stack maps) for linux-x86_64
+beamc: wrote /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/kv_cluster (cas irc-per-function)
+beamc_build_kv_cluster_ms=5777 size=18356096 stripped=18356096
+beamc: tree-shook 497 -> 372 modules (pruned 125), 23171 -> 21240 candidate functions (up to 1931 prunable)
+beamc: compiled 372 modules (pruned 1931 functions, 10697697 bytes .text, 154240 stack maps) for linux-x86_64
+beamc: wrote /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/pubsub_mesh (cas irc-per-function)
+beamc_build_pubsub_mesh_ms=6085 size=18331520 stripped=18331520
+beamc: tree-shook 497 -> 372 modules (pruned 125), 23177 -> 21246 candidate functions (up to 1931 prunable)
+beamc: compiled 372 modules (pruned 1931 functions, 10718587 bytes .text, 154511 stack maps) for linux-x86_64
+beamc: wrote /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/raft_log (cas irc-per-function)
+beamc_build_raft_log_ms=5690 size=18356096 stripped=18356096
+beamc: tree-shook 497 -> 372 modules (pruned 125), 23193 -> 21262 candidate functions (up to 1931 prunable)
+beamc: compiled 372 modules (pruned 1931 functions, 10720143 bytes .text, 154572 stack maps) for linux-x86_64
+beamc: wrote /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/gateway_mesh (cas irc-per-function)
+beamc_build_gateway_mesh_ms=5719 size=18356096 stripped=18356096
+--- 4. Pack v8_bins.tar.gz ---
+-rw-rw-r-- 1 monoid monoid 62M Dec  7 03:30 /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/v8_bins.tar.gz
+6196d42ad41396cef13e1a07f92cbfb069790bdb998d00dc67389c41bba747db  impl/elixir/bin_aot/kv_cluster
+896f9695c2bb9ee4614fe602995ffab1c1bcbb871e985ff65cd684c6d809868d  impl/elixir/bin_aot/pubsub_mesh
+335a30aeb4e95c745f2bb5db9fe9f307355ca2fa22f96c6aa7c6f43b96de1a38  impl/elixir/bin_aot/raft_log
+3191b110c6a19b4540850963ab958700cd90ecaaf7c0d84674be0187e6af0bb8  impl/elixir/bin_aot/gateway_mesh
