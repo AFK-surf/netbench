@@ -1,0 +1,43 @@
+=== V7 DUAL-REGIME BENCHMARK on pvg-office-2 (2026-12-07T00:00:06Z) ===
+station
+Linux station 6.12.118+deb13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.12.118-1 (2026-11-20) x86_64 GNU/Linux
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 PRO 8845HS w/ Radeon 780M Graphics
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+NUMA node0 CPU(s):                       0-15
+ 00:00:06 up 17:28,  0 users,  load average: 22.71, 15.34, 13.43
+    PID %CPU COMMAND
+3794454  200 ps
+3768296  125 rustc
+3788279 90.0 rustc
+3794367 84.6 8fe7b496fdee7d4
+3794019 84.4 python3
+3793778 78.5 8fe7b496fdee7d4
+3794423 74.4 rustc
+OTP 29 (erts 17.1.1)
+go version go1.24.4 linux/amd64
+beamc_sha=5cad0f646d9be1fcf17db20a42f715ee8f28e7c2
+pion_sha=2a516be69b39e2da66e8549206714b1116479b37
+libbeamrt_bytes=66048322
+libpionrt_bytes=61476
+V7a_NORM_START kv_cluster 00:01:20Z 00:01:20 up 17:29,  0 users,  load average: 15.11, 14.90, 13.44
+V7a_NORM_END kv_cluster 00:01:33Z 00:01:33 up 17:29,  0 users,  load average: 14.10, 14.70, 13.40
+V7a_NORM_START pubsub_mesh 00:01:35Z 00:01:35 up 17:29,  0 users,  load average: 14.10, 14.70, 13.40
+V7a_NORM_END pubsub_mesh 00:01:44Z 00:01:44 up 17:29,  0 users,  load average: 12.76, 14.40, 13.32
+V7a_NORM_START raft_log 00:01:46Z 00:01:46 up 17:29,  0 users,  load average: 12.76, 14.40, 13.32
+V7a_NORM_END raft_log 00:01:56Z 00:01:56 up 17:30,  0 users,  load average: 11.41, 14.05, 13.22
+V7a_NORM_START gateway_mesh 00:01:58Z 00:01:58 up 17:30,  0 users,  load average: 11.41, 14.05, 13.22
+V7a_NORM_END gateway_mesh 00:02:06Z 00:02:06 up 17:30,  0 users,  load average: 10.10, 13.69, 13.11
+V7a_NORM_START gateway_mesh_hol 00:02:08Z 00:02:08 up 17:30,  0 users,  load average: 10.10, 13.69, 13.11
+V7a_NORM_END gateway_mesh_hol 00:02:17Z 00:02:17 up 17:30,  0 users,  load average: 9.99, 13.55, 13.07
+V7b_OVERSUB_START kv_cluster 00:02:18Z 00:02:18 up 17:30,  0 users,  load average: 9.99, 13.55, 13.07
+V7b_OVERSUB_END kv_cluster 00:03:14Z 00:03:14 up 17:31,  0 users,  load average: 14.98, 14.41, 13.40
+V7b_OVERSUB_START pubsub_mesh 00:03:14Z 00:03:14 up 17:31,  0 users,  load average: 14.98, 14.41, 13.40
+V7b_OVERSUB_END pubsub_mesh 00:03:34Z 00:03:34 up 17:31,  0 users,  load average: 14.00, 14.21, 13.35
+V7b_OVERSUB_START raft_log 00:03:34Z 00:03:34 up 17:31,  0 users,  load average: 14.00, 14.21, 13.35
+V7b_OVERSUB_END raft_log 00:04:14Z 00:04:14 up 17:32,  0 users,  load average: 15.05, 14.40, 13.45
+V7b_OVERSUB_START gateway_mesh 00:04:14Z 00:04:14 up 17:32,  0 users,  load average: 15.05, 14.40, 13.45
+V7b_OVERSUB_END gateway_mesh 00:04:53Z 00:04:53 up 17:32,  0 users,  load average: 19.37, 15.42, 13.82
+V7b_OVERSUB_START gateway_mesh_hol 00:04:53Z 00:04:53 up 17:32,  0 users,  load average: 19.37, 15.42, 13.82
+V7b_OVERSUB_END gateway_mesh_hol 00:05:22Z 00:05:22 up 17:33,  0 users,  load average: 18.76, 15.73, 13.98
