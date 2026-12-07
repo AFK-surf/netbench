@@ -1,0 +1,45 @@
+=== V13 beamc @ 4e1ec447 BUILD METRICS (2026-12-07T11:33:54Z) ===
+beamc_commit=4e1ec447c03090831a49edd6091d87ab545eb2e7
+cargo_build_sec=316
+libbeamrt_bytes=66687446
+beamc: tree-shook 497 -> 372 modules (pruned 125), 23187 -> 21256 candidate functions (up to 1931 prunable)
+beamc: compiled 372 modules (pruned 1931 functions, 10832989 bytes .text, 154610 stack maps) for linux-x86_64
+beamc: wrote /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/kv_cluster (cas irc-per-function)
+beamc_build_kv_cluster_ms=25255 size=19220608 stripped=19220608
+beamc: tree-shook 497 -> 372 modules (pruned 125), 23171 -> 21240 candidate functions (up to 1931 prunable)
+beamc: compiled 372 modules (pruned 1931 functions, 10811087 bytes .text, 154259 stack maps) for linux-x86_64
+beamc: wrote /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/pubsub_mesh (cas irc-per-function)
+beamc_build_pubsub_mesh_ms=18898 size=19191936 stripped=19191936
+beamc: tree-shook 497 -> 372 modules (pruned 125), 23177 -> 21246 candidate functions (up to 1931 prunable)
+beamc: compiled 372 modules (pruned 1931 functions, 10832180 bytes .text, 154530 stack maps) for linux-x86_64
+beamc: wrote /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/raft_log (cas irc-per-function)
+beamc_build_raft_log_ms=25222 size=19220608 stripped=19220608
+beamc: tree-shook 497 -> 372 modules (pruned 125), 23193 -> 21262 candidate functions (up to 1931 prunable)
+beamc: compiled 372 modules (pruned 1931 functions, 10833553 bytes .text, 154592 stack maps) for linux-x86_64
+beamc: wrote /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/gateway_mesh (cas irc-per-function)
+beamc_build_gateway_mesh_ms=13905 size=19220608 stripped=19220608
+=== ELF SECTIONS & SHA256 ===
+--- kv_cluster ---
+-rwxrwxr-x 1 monoid monoid 19220608 Dec  7 11:34 /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/kv_cluster
+-rwxrwxr-x 1 monoid monoid 19220608 Dec  7 11:34 /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/kv_cluster.stripped
+   text	   data	    bss	    dec	    hex	filename
+18824883	 382232	1622544	20829659	13dd5db	/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/kv_cluster.stripped
+--- pubsub_mesh ---
+-rwxrwxr-x 1 monoid monoid 19191936 Dec  7 11:34 /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/pubsub_mesh
+-rwxrwxr-x 1 monoid monoid 19191936 Dec  7 11:34 /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/pubsub_mesh.stripped
+   text	   data	    bss	    dec	    hex	filename
+18796979	 382232	1622416	20801627	13d685b	/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/pubsub_mesh.stripped
+--- raft_log ---
+-rwxrwxr-x 1 monoid monoid 19220608 Dec  7 11:35 /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/raft_log
+-rwxrwxr-x 1 monoid monoid 19220608 Dec  7 11:35 /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/raft_log.stripped
+   text	   data	    bss	    dec	    hex	filename
+18827763	 382232	1622544	20832539	13de11b	/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/raft_log.stripped
+--- gateway_mesh ---
+-rwxrwxr-x 1 monoid monoid 19220608 Dec  7 11:35 /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/gateway_mesh
+-rwxrwxr-x 1 monoid monoid 19220608 Dec  7 11:35 /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/gateway_mesh.stripped
+   text	   data	    bss	    dec	    hex	filename
+18826131	 382232	1622544	20830907	13ddabb	/data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/gateway_mesh.stripped
+86421a914794476e1060c7b825e193f27c3246e0e3313edd21112370539f6651  /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/kv_cluster
+c311332f316f6f84746e2aa65f4fdfab4dde5083bfbe11cf9496f802cbe45792  /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/pubsub_mesh
+486646c1e437ca6ca58d3d7dc24180a66d6840b126aba54f742337da5e86d610  /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/raft_log
+53603905744feb0c56250bb95b688be23347aec962bff48b1daef000b323d8a3  /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/impl/elixir/bin_aot/gateway_mesh
