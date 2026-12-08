@@ -153,14 +153,14 @@ fn auth_store_new() -> AuthStore {
 
 fn auth_inc(st : AuthStore, user : String) -> Int64 {
   let b = st.buckets[(fnv1a32(user) & 31L).to_int()]
-  let m = b.lock()
-  let next = match m.get(user) {
-    Some(v) => v + 1L
-    None => 1L
-  }
-  m.set(user, next)
-  b.unlock()
-  next
+  b.with_lock(fn(m : Map[String, Int64]) -> Int64 {
+    let next = match m.get(user) {
+      Some(v) => v + 1L
+      None => 1L
+    }
+    m.set(user, next)
+    next
+  })
 }
 
 fn auth_worker(w : World, st : AuthStore, port : Int, ready_ch : Channel[Int]) -> Unit {
@@ -314,10 +314,10 @@ struct BackendReplyBox {
 }
 
 fn reply_box_push(w : World, box : BackendReplyBox, fd : Int, msg : String) -> Unit {
-  let q = box.pending.lock()
-  q.push(WorkResp::{ fd: fd, msg: msg })
-  let need_wake = q.length() == 1
-  box.pending.unlock()
+  let need_wake = box.pending.with_lock(fn(q : Array[WorkResp]) -> Bool {
+    q.push(WorkResp::{ fd: fd, msg: msg })
+    q.length() == 1
+  })
   if need_wake {
     let _ = poll_wakeup_signal(w, box.wake_write_fd)
   }
@@ -370,15 +370,16 @@ fn backend_io_loop(
       let ev = poller.events[i]
       if fd == wake_read_fd {
         let _ = poll_wakeup_drain(w, wake_read_fd)
-        let q = rbox.pending.lock()
-        let resps : Array[WorkResp] = []
-        let mut qi = 0
-        while qi < q.length() {
-          resps.push(q[qi])
-          qi = qi + 1
-        }
-        q.clear()
-        rbox.pending.unlock()
+        let resps = rbox.pending.with_lock(fn(q : Array[WorkResp]) -> ImmArray[WorkResp] {
+          let tmp : Array[WorkResp] = []
+          let mut qi = 0
+          while qi < q.length() {
+            tmp.push(q[qi])
+            qi = qi + 1
+          }
+          q.clear()
+          ImmArray::from_array(tmp)
+        })
         let mut ri = 0
         while ri < resps.length() {
           let r = resps[ri]

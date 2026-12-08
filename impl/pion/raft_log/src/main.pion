@@ -363,10 +363,10 @@ struct LeaderShared {
 }
 
 fn mailbox_send(w : World, mb : WorkerMailbox, fd : Int, msg : String, is_quit : Bool) -> Unit {
-  let q = mb.pending.lock()
-  q.push(ClientReply::{ fd: fd, msg: msg, is_quit: is_quit })
-  let need_wake = q.length() == 1
-  mb.pending.unlock()
+  let need_wake = mb.pending.with_lock(fn(q : Array[ClientReply]) -> Bool {
+    q.push(ClientReply::{ fd: fd, msg: msg, is_quit: is_quit })
+    q.length() == 1
+  })
   if need_wake {
     let _ = poll_wakeup_signal(w, mb.wake_write_fd)
   }
@@ -412,37 +412,38 @@ fn follower_writer_thread(w : World, fd : Int, ch : Channel[String], stop : Atom
 }
 
 fn on_follower_ack(w : World, st : LeaderShared, fid : Int, idx : Int64) -> Unit {
-  let wakes : Array[CommitWake] = []
-  let m = st.meta.lock()
-  let mslot = if fid == 0 { 3 } else { 4 }
-  if idx > m[mslot] {
-    m[mslot] = idx
-  }
-  let mut quorum = if m[3] > m[4] { m[3] } else { m[4] }
-  if quorum > m[0] {
-    quorum = m[0]
-  }
-  if m[1] < quorum {
-    let wal = st.wal.lock()
-    let wt_map = st.waiters.lock()
-    while m[1] < quorum {
-      let next_ci = m[1] + 1L
-      m[1] = next_ci
-      let e = wal[(next_ci - 1L).to_int()]
-      m[2] = fnv64_update(m[2], e.op)
-      match wt_map.get(next_ci) {
-        Some(wt) => {
-          wt_map.remove(next_ci)
-          let msg = "COMMIT " + wt.req_id + " " + e.index.to_string() + " " + hex_pad(e.crc, 8) + "\n"
-          wakes.push(CommitWake::{ wid: wt.wid, fd: wt.client_fd, msg: msg })
-        }
-        None => ()
-      }
+  let wakes = st.meta.with_lock(fn(m : Array[Int64]) -> ImmArray[CommitWake] {
+    let out : Array[CommitWake] = []
+    let mslot = if fid == 0 { 3 } else { 4 }
+    if idx > m[mslot] {
+      m[mslot] = idx
     }
-    st.waiters.unlock()
-    st.wal.unlock()
-  }
-  st.meta.unlock()
+    let mut quorum = if m[3] > m[4] { m[3] } else { m[4] }
+    if quorum > m[0] {
+      quorum = m[0]
+    }
+    if m[1] < quorum {
+      st.wal.with_lock(fn(wal : Array[WalEntry]) -> Unit {
+        st.waiters.with_lock(fn(wt_map : Map[Int64, Waiter]) -> Unit {
+          while m[1] < quorum {
+            let next_ci = m[1] + 1L
+            m[1] = next_ci
+            let e = wal[(next_ci - 1L).to_int()]
+            m[2] = fnv64_update(m[2], e.op)
+            match wt_map.get(next_ci) {
+              Some(wt) => {
+                wt_map.remove(next_ci)
+                let msg = "COMMIT " + wt.req_id + " " + e.index.to_string() + " " + hex_pad(e.crc, 8) + "\n"
+                out.push(CommitWake::{ wid: wt.wid, fd: wt.client_fd, msg: msg })
+              }
+              None => ()
+            }
+          }
+        })
+      })
+    }
+    ImmArray::from_array(out)
+  })
 
   let mut i = 0
   while i < wakes.length() {
@@ -453,24 +454,23 @@ fn on_follower_ack(w : World, st : LeaderShared, fid : Int, idx : Int64) -> Unit
 }
 
 fn on_follower_state(w : World, st : LeaderShared, fid : Int, line : String) -> Unit {
-  let mut send_wid = -1
-  let mut send_fd = -1
-  let mut out = ""
-
-  let m = st.meta.lock()
-  let ss = st.stat_str.lock()
-  ss[fid] = line
-  if m[6] >= 0L && ss[0].length() > 0 && ss[1].length() > 0 {
-    send_wid = m[5].to_int()
-    send_fd = m[6].to_int()
-    out = "STATE " + m[1].to_string() + " " + hex_pad(m[2], 14) + " f1=[" + ss[0] + "] f2=[" + ss[1] + "]\n"
-    m[5] = -1L
-    m[6] = -1L
-    ss[0] = ""
-    ss[1] = ""
-  }
-  st.stat_str.unlock()
-  st.meta.unlock()
+  let (send_wid, send_fd, out) = st.meta.with_lock(fn(m : Array[Int64]) -> (Int, Int, String) {
+    st.stat_str.with_lock(fn(ss : Array[String]) -> (Int, Int, String) {
+      ss[fid] = line
+      if m[6] >= 0L && ss[0].length() > 0 && ss[1].length() > 0 {
+        let sw = m[5].to_int()
+        let sf = m[6].to_int()
+        let s = "STATE " + m[1].to_string() + " " + hex_pad(m[2], 14) + " f1=[" + ss[0] + "] f2=[" + ss[1] + "]\n"
+        m[5] = -1L
+        m[6] = -1L
+        ss[0] = ""
+        ss[1] = ""
+        (sw, sf, s)
+      } else {
+        (-1, -1, "")
+      }
+    })
+  })
 
   if send_wid >= 0 && send_fd >= 0 {
     mailbox_send(w, st.mailboxes[send_wid], send_fd, out, false)
@@ -478,18 +478,18 @@ fn on_follower_state(w : World, st : LeaderShared, fid : Int, line : String) -> 
 }
 
 fn on_follower_bye(w : World, st : LeaderShared) -> Unit {
-  let mut send_wid = -1
-  let mut send_fd = -1
-
-  let m = st.meta.lock()
-  m[9] = m[9] + 1L
-  if m[9] >= 2L && m[8] >= 0L {
-    send_wid = m[7].to_int()
-    send_fd = m[8].to_int()
-    m[7] = -1L
-    m[8] = -1L
-  }
-  st.meta.unlock()
+  let (send_wid, send_fd) = st.meta.with_lock(fn(m : Array[Int64]) -> (Int, Int) {
+    m[9] = m[9] + 1L
+    if m[9] >= 2L && m[8] >= 0L {
+      let sw = m[7].to_int()
+      let sf = m[8].to_int()
+      m[7] = -1L
+      m[8] = -1L
+      (sw, sf)
+    } else {
+      (-1, -1)
+    }
+  })
 
   if send_wid >= 0 && send_fd >= 0 {
     mailbox_send(w, st.mailboxes[send_wid], send_fd, "BYE\n", true)
@@ -566,15 +566,16 @@ fn leader_client_worker(
       let ev = poller.events[i]
       if fd == wake_fd {
         let _ = poll_wakeup_drain(w, wake_fd)
-        let q = mb.pending.lock()
-        let replies : Array[ClientReply] = []
-        let mut qi = 0
-        while qi < q.length() {
-          replies.push(q[qi])
-          qi = qi + 1
-        }
-        q.clear()
-        mb.pending.unlock()
+        let replies = mb.pending.with_lock(fn(q : Array[ClientReply]) -> ImmArray[ClientReply] {
+          let tmp : Array[ClientReply] = []
+          let mut qi = 0
+          while qi < q.length() {
+            tmp.push(q[qi])
+            qi = qi + 1
+          }
+          q.clear()
+          ImmArray::from_array(tmp)
+        })
         let mut ri = 0
         while ri < replies.length() {
           let rep = replies[ri]
@@ -642,42 +643,42 @@ fn leader_client_worker(
                     if sp > 0 {
                       let rid = line.slice(5, sp)
                       let op = line.slice(sp + 1, line.length())
-                      let m = st.meta.lock()
-                      let prev = m[0]
-                      let idx = prev + 1L
-                      m[0] = idx
-                      let idx_s = idx.to_string()
-                      let crc = crc32_ieee(st.crc_tab, idx_s + ":" + op)
-                      let wal = st.wal.lock()
-                      wal.push(WalEntry::{ index: idx, crc: crc, op: op })
-                      st.wal.unlock()
-                      let wt_map = st.waiters.lock()
-                      wt_map.set(idx, Waiter::{ wid: wid, client_fd: fd, req_id: rid })
-                      st.waiters.unlock()
-                      let ae = "AE 1 " + idx_s + " " + prev.to_string() + " " + m[1].to_string() + " " + op + "\n"
-                      let _ = st.f0_ch.send(ae)
-                      let _ = st.f1_ch.send(ae)
-                      st.meta.unlock()
+                      st.meta.with_lock(fn(m : Array[Int64]) -> Unit {
+                        let prev = m[0]
+                        let idx = prev + 1L
+                        m[0] = idx
+                        let idx_s = idx.to_string()
+                        let crc = crc32_ieee(st.crc_tab, idx_s + ":" + op)
+                        st.wal.with_lock(fn(wal : Array[WalEntry]) -> Unit {
+                          wal.push(WalEntry::{ index: idx, crc: crc, op: op })
+                        })
+                        st.waiters.with_lock(fn(wt_map : Map[Int64, Waiter]) -> Unit {
+                          wt_map.set(idx, Waiter::{ wid: wid, client_fd: fd, req_id: rid })
+                        })
+                        let ae = "AE 1 " + idx_s + " " + prev.to_string() + " " + m[1].to_string() + " " + op + "\n"
+                        let _ = st.f0_ch.send(ae)
+                        let _ = st.f1_ch.send(ae)
+                      })
                     }
                   } else if line == "STAT" {
-                    let m = st.meta.lock()
-                    m[5] = wid.to_int64()
-                    m[6] = fd.to_int64()
-                    let ss = st.stat_str.lock()
-                    ss[0] = ""
-                    ss[1] = ""
-                    st.stat_str.unlock()
-                    let cmd = "SYNC " + m[1].to_string() + "\n"
-                    let _ = st.f0_ch.send(cmd)
-                    let _ = st.f1_ch.send(cmd)
-                    st.meta.unlock()
+                    st.meta.with_lock(fn(m : Array[Int64]) -> Unit {
+                      m[5] = wid.to_int64()
+                      m[6] = fd.to_int64()
+                      st.stat_str.with_lock(fn(ss : Array[String]) -> Unit {
+                        ss[0] = ""
+                        ss[1] = ""
+                      })
+                      let cmd = "SYNC " + m[1].to_string() + "\n"
+                      let _ = st.f0_ch.send(cmd)
+                      let _ = st.f1_ch.send(cmd)
+                    })
                   } else if line == "QUIT" {
-                    let m = st.meta.lock()
-                    m[7] = wid.to_int64()
-                    m[8] = fd.to_int64()
-                    let _ = st.f0_ch.send("QUIT\n")
-                    let _ = st.f1_ch.send("QUIT\n")
-                    st.meta.unlock()
+                    st.meta.with_lock(fn(m : Array[Int64]) -> Unit {
+                      m[7] = wid.to_int64()
+                      m[8] = fd.to_int64()
+                      let _ = st.f0_ch.send("QUIT\n")
+                      let _ = st.f1_ch.send("QUIT\n")
+                    })
                   }
                 }
                 cc.inbuf.reset()

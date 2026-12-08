@@ -107,17 +107,16 @@ fn kv_new() -> ShardedKV {
 
 fn kv_get(kv : ShardedKV, key : String) -> Option[String] {
   let b = kv.buckets[(fnv1a32(key) & 31L).to_int()]
-  let m = b.lock()
-  let v = m.get(key)
-  b.unlock()
-  v
+  b.with_lock(fn(m : Map[String, String]) -> Option[String] {
+    m.get(key)
+  })
 }
 
 fn kv_put(kv : ShardedKV, key : String, value : String) -> Unit {
   let b = kv.buckets[(fnv1a32(key) & 31L).to_int()]
-  let m = b.lock()
-  m.set(key, value)
-  b.unlock()
+  b.with_lock(fn(m : Map[String, String]) -> Unit {
+    m.set(key, value)
+  })
 }
 
 fn kv_digest(kv : ShardedKV) -> (Int, Int64) {
@@ -126,21 +125,26 @@ fn kv_digest(kv : ShardedKV) -> (Int, Int64) {
   let mut bi = 0
   while bi < 32 {
     let b = kv.buckets[bi]
-    let m = b.lock()
-    let ks = m.keys()
-    let mut i = 0
-    while i < ks.length() {
-      let k = ks[i]
-      match m.get(k) {
-        Some(v) => {
-          cnt = cnt + 1
-          x = x ^ fnv1a64_56(k + "=" + v)
+    let (bcnt, bx) = b.with_lock(fn(m : Map[String, String]) -> (Int, Int64) {
+      let mut lc = 0
+      let mut lx : Int64 = 0L
+      let ks = m.keys()
+      let mut i = 0
+      while i < ks.length() {
+        let k = ks[i]
+        match m.get(k) {
+          Some(v) => {
+            lc = lc + 1
+            lx = lx ^ fnv1a64_56(k + "=" + v)
+          }
+          None => ()
         }
-        None => ()
+        i = i + 1
       }
-      i = i + 1
-    }
-    b.unlock()
+      (lc, lx)
+    })
+    cnt = cnt + bcnt
+    x = x ^ bx
     bi = bi + 1
   }
   (cnt, x)

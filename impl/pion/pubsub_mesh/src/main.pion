@@ -85,38 +85,38 @@ fn topic_bucket(st : BrokerShared, topic : String) -> Mutex[Map[String, Array[Su
 
 fn topic_subscribe(st : BrokerShared, topic : String, wid : Int, fd : Int) -> Unit {
   let b = topic_bucket(st, topic)
-  let m = b.lock()
-  let t = SubTarget::{ wid: wid, fd: fd }
-  match m.get(topic) {
-    Some(arr) => arr.push(t)
-    None => m.set(topic, [t])
-  }
-  b.unlock()
+  b.with_lock(fn(m : Map[String, Array[SubTarget]]) -> Unit {
+    let t = SubTarget::{ wid: wid, fd: fd }
+    match m.get(topic) {
+      Some(arr) => arr.push(t)
+      None => m.set(topic, [t])
+    }
+  })
 }
 
-fn topic_lookup(st : BrokerShared, topic : String) -> Array[SubTarget] {
+fn topic_lookup(st : BrokerShared, topic : String) -> ImmArray[SubTarget] {
   let b = topic_bucket(st, topic)
-  let m = b.lock()
-  let out : Array[SubTarget] = []
-  match m.get(topic) {
-    Some(arr) => {
-      let mut i = 0
-      while i < arr.length() {
-        out.push(arr[i])
-        i = i + 1
+  b.with_lock(fn(m : Map[String, Array[SubTarget]]) -> ImmArray[SubTarget] {
+    let out : Array[SubTarget] = []
+    match m.get(topic) {
+      Some(arr) => {
+        let mut i = 0
+        while i < arr.length() {
+          out.push(arr[i])
+          i = i + 1
+        }
       }
+      None => ()
     }
-    None => ()
-  }
-  b.unlock()
-  out
+    ImmArray::from_array(out)
+  })
 }
 
 fn mailbox_push(w : World, mb : WorkerMailbox, fd : Int, msg : String) -> Unit {
-  let q = mb.pending.lock()
-  q.push(DeliverItem::{ fd: fd, msg: msg })
-  let need_wake = q.length() == 1
-  mb.pending.unlock()
+  let need_wake = mb.pending.with_lock(fn(q : Array[DeliverItem]) -> Bool {
+    q.push(DeliverItem::{ fd: fd, msg: msg })
+    q.length() == 1
+  })
   if need_wake {
     let _ = poll_wakeup_signal(w, mb.wake_write_fd)
   }
@@ -340,15 +340,16 @@ fn broker_worker(
       let ev = poller.events[i]
       if fd == wake_fd {
         let _ = poll_wakeup_drain(w, wake_fd)
-        let q = mb.pending.lock()
-        let batch : Array[DeliverItem] = []
-        let mut qi = 0
-        while qi < q.length() {
-          batch.push(q[qi])
-          qi = qi + 1
-        }
-        q.clear()
-        mb.pending.unlock()
+        let batch = mb.pending.with_lock(fn(q : Array[DeliverItem]) -> ImmArray[DeliverItem] {
+          let tmp : Array[DeliverItem] = []
+          let mut qi = 0
+          while qi < q.length() {
+            tmp.push(q[qi])
+            qi = qi + 1
+          }
+          q.clear()
+          ImmArray::from_array(tmp)
+        })
         let mut bi = 0
         while bi < batch.length() {
           let item = batch[bi]
