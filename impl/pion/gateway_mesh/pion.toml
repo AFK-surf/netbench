@@ -4,4 +4,4 @@ version = "0.1.0"
 
 [dependencies]
 net = { path = "../std/net" }
-json = { path = "../std/json" }
+json = { git = "https://github.com/AFK-surf/pion", rev = "e5eaa5e0c82ea9c66d0163b7a7ed7a66022477f0", subdir = "std/json" }

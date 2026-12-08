@@ -35,6 +35,9 @@ export BEAMRT=/path/to/libbeamrt.a
 export PIONC=/path/to/pionc
 export PION_RT_LIB=/path/to/libpionrt.a
 export PION_QBE=/path/to/qbe
+# Pion gateway_mesh depends on upstream AFK-surf/pion std/json (git rev pinned in
+# impl/pion/gateway_mesh/pion.toml + pion.lock); the first build fetches it into
+# $PION_CACHE_DIR (needs git + network once; prefetch with `$PIONC fetch impl/pion/gateway_mesh`).
 export ERL_BIN=/path/to/otp-29/bin/erl
 export NODE_BIN=/path/to/node
 export BUN_BIN=/path/to/bun
