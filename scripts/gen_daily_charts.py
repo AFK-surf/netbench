@@ -517,7 +517,7 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
       <span><b>Pion 绝对值 ≤-3%：</b>{fmt_list(pi_s['regs'], reverse=False, limit=6)}</span>
     </div>
     <div class="frow" style="color:#64748B;">
-      <span>说明：右列「vs Go」为同轮未改动 Go 1.24 锚点归一化比值及相对变化，用以区分宿主机底噪波动（如超订段锚点同跌 11–46%）与真实代码演进。</span>
+      <span>说明：右列「vs Go」为同轮未改动 Go 1.24 锚点归一化比值及相对变化，用以区分宿主机底噪波动与真实代码演进。</span>
     </div>
   </div>
 </body></html>"""
