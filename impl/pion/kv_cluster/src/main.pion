@@ -174,8 +174,7 @@ fn sconn_set(conns : Array[Option[SConn]], fd : Int, v : Option[SConn]) -> Unit 
   conns[fd] = v
 }
 
-fn shard_flush(w : World, p : net::Poller, c : SConn) -> Bool {
-  let r = net::wq_flush(w, c.fd, c.out)
+fn shard_update_write(w : World, p : net::Poller, c : SConn, r : Int) -> Bool {
   if r < 0 {
     return false
   }
@@ -187,70 +186,80 @@ fn shard_flush(w : World, p : net::Poller, c : SConn) -> Bool {
   true
 }
 
-fn shard_handle_line(kv : ShardedKV, line : String, out : StringBuilder) -> Bool {
-  if line.length() < 2 {
+fn shard_flush(w : World, p : net::Poller, c : SConn) -> Bool {
+  shard_update_write(w, p, c, net::wq_flush(w, c.fd, c.out))
+}
+
+fn shard_send_sb(w : World, p : net::Poller, c : SConn, sb : StringBuilder) -> Bool {
+  shard_update_write(w, p, c, net::wq_send_sb(w, c.fd, c.out, sb))
+}
+
+fn shard_handle_line(kv : ShardedKV, raw : String, lo : Int, hi : Int, out : StringBuilder) -> Bool {
+  let len = hi - lo
+  if len < 2 {
     return false
   }
-  let op = line.code_unit_at(0)
+  let op = raw.code_unit_at(lo)
   if op == 71 {
     // 'G' <rid> <key>
-    let sp = find_char(line, 2, 32)
-    if sp < 0 {
+    let a0 = lo + 2
+    let r1 = raw.view(a0, hi).index_of_byte(b' ')
+    if r1 < 0 {
       return false
     }
-    let rid = line.slice(2, sp)
-    let key = line.slice(sp + 1, line.length())
+    let sp = a0 + r1
+    let key = raw.slice(sp + 1, hi)
     match kv_get(kv, key) {
       Some(value) => {
         out.write_string("V ")
-        out.write_string(rid)
-        out.write_string(" ")
+        out.write_substring(raw, a0, sp)
+        out.write_byte(b' ')
         out.write_string(value)
-        out.write_string("\n")
+        out.write_byte(b'\n')
       }
       None => {
         out.write_string("N ")
-        out.write_string(rid)
-        out.write_string("\n")
+        out.write_substring(raw, a0, sp)
+        out.write_byte(b'\n')
       }
     }
     false
   } else if op == 80 {
     // 'P' <rid> <key> <val>
-    let sp1 = find_char(line, 2, 32)
-    if sp1 < 0 {
+    let a0 = lo + 2
+    let r1 = raw.view(a0, hi).index_of_byte(b' ')
+    if r1 < 0 {
       return false
     }
-    let sp2 = find_char(line, sp1 + 1, 32)
-    if sp2 < 0 {
+    let sp1 = a0 + r1
+    let r2 = raw.view(sp1 + 1, hi).index_of_byte(b' ')
+    if r2 < 0 {
       return false
     }
-    let rid = line.slice(2, sp1)
-    let key = line.slice(sp1 + 1, sp2)
-    let value = line.slice(sp2 + 1, line.length())
+    let sp2 = sp1 + 1 + r2
+    let key = raw.slice(sp1 + 1, sp2)
+    let value = raw.slice(sp2 + 1, hi)
     kv_put(kv, key, value)
     out.write_string("O ")
-    out.write_string(rid)
-    out.write_string("\n")
+    out.write_substring(raw, a0, sp1)
+    out.write_byte(b'\n')
     false
   } else if op == 68 {
     // 'D' <rid>
-    let rid = line.slice(2, line.length())
     let (cnt, h) = kv_digest(kv)
     out.write_string("R ")
-    out.write_string(rid)
-    out.write_string(" ")
+    out.write_substring(raw, lo + 2, hi)
+    out.write_byte(b' ')
     out.write_string(cnt.to_string())
-    out.write_string(" ")
+    out.write_byte(b' ')
     out.write_string(hex14(h))
-    out.write_string("\n")
+    out.write_byte(b'\n')
     false
   } else if op == 81 {
     // 'Q' <rid>
-    let rid = line.slice(2, line.length())
     out.write_string("B ")
-    out.write_string(rid)
-    out.write_string("\n")
+    out.write_substring(raw, lo + 2, hi)
+    out.write_byte(b'\n')
     kv.stop.store(1)
     true
   } else {
@@ -277,6 +286,7 @@ fn shard_worker(w : World, kv : ShardedKV, port : Int, ready_ch : Channel[Int]) 
   let _ = ready_ch.send(1)
 
   let conns : Array[Option[SConn]] = []
+  let resp = StringBuilder::with_capacity(512)
   while kv.stop.load() == 0 {
     let n = net::poller_wait(w, poller, 50)
     if n <= 0 {
@@ -312,6 +322,9 @@ fn shard_worker(w : World, kv : ShardedKV, port : Int, ready_ch : Channel[Int]) 
               while true {
                 let rn = tcp_read_nb(w, fd, c.inbuf, 16384)
                 if rn > 0 {
+                  if rn < 16384 {
+                    break
+                  }
                   continue
                 } else if net::is_again(rn) {
                   break
@@ -322,23 +335,23 @@ fn shard_worker(w : World, kv : ShardedKV, port : Int, ready_ch : Channel[Int]) 
               }
               if c.inbuf.length() > 0 {
                 let raw = c.inbuf.to_string()
-                let resp = StringBuilder()
+                let raw_len = raw.length()
                 let mut pos = 0
                 let mut stop_now = false
-                while true {
-                  let nl = find_char(raw, pos, 10)
-                  if nl < 0 {
+                while pos < raw_len {
+                  let rel_nl = raw.view(pos, raw_len).index_of_byte(b'\n')
+                  if rel_nl < 0 {
                     break
                   }
-                  let line = trim_cr(raw.slice(pos, nl))
+                  let nl = pos + rel_nl
+                  let line_end = if nl > pos && raw.code_unit_at(nl - 1) == 13 { nl - 1 } else { nl }
                   resp.reset()
-                  if shard_handle_line(kv, line, resp) {
+                  if shard_handle_line(kv, raw, pos, line_end, resp) {
                     stop_now = true
                   }
                   pos = nl + 1
                   if resp.length() > 0 {
-                    net::wq_push(c.out, resp.to_string())
-                    if !shard_flush(w, poller, c) {
+                    if !shard_send_sb(w, poller, c, resp) {
                       drop = true
                       break
                     }
@@ -348,8 +361,8 @@ fn shard_worker(w : World, kv : ShardedKV, port : Int, ready_ch : Channel[Int]) 
                   }
                 }
                 c.inbuf.reset()
-                if pos < raw.length() {
-                  c.inbuf.write_string(raw.slice(pos, raw.length()))
+                if pos < raw_len {
+                  c.inbuf.write_substring(raw, pos, raw_len)
                 }
                 if stop_now {
                   break
@@ -455,8 +468,7 @@ fn cconn_set(conns : Array[Option[CConn]], fd : Int, v : Option[CConn]) -> Unit 
   conns[fd] = v
 }
 
-fn cconn_flush(w : World, p : net::Poller, c : CConn) -> Bool {
-  let r = net::wq_flush(w, c.fd, c.out)
+fn cconn_update_write(w : World, p : net::Poller, c : CConn, r : Int) -> Bool {
   if r < 0 {
     return false
   }
@@ -468,8 +480,11 @@ fn cconn_flush(w : World, p : net::Poller, c : CConn) -> Bool {
   true
 }
 
-fn slink_flush(w : World, p : net::Poller, sl : ShardLink) -> Bool {
-  let r = net::wq_flush(w, sl.fd, sl.out)
+fn cconn_flush(w : World, p : net::Poller, c : CConn) -> Bool {
+  cconn_update_write(w, p, c, net::wq_flush(w, c.fd, c.out))
+}
+
+fn slink_update_write(w : World, p : net::Poller, sl : ShardLink, r : Int) -> Bool {
   if r < 0 {
     return false
   }
@@ -481,9 +496,24 @@ fn slink_flush(w : World, p : net::Poller, sl : ShardLink) -> Bool {
   true
 }
 
+fn slink_flush(w : World, p : net::Poller, sl : ShardLink) -> Bool {
+  slink_update_write(w, p, sl, net::wq_flush(w, sl.fd, sl.out))
+}
+
+fn slink_send_sb(w : World, p : net::Poller, sl : ShardLink, sb : StringBuilder) -> Unit {
+  let _ = slink_update_write(w, p, sl, net::wq_send_sb(w, sl.fd, sl.out, sb))
+}
+
+fn cconn_send_sb(w : World, p : net::Poller, c : CConn, sb : StringBuilder) -> Unit {
+  let _ = cconn_update_write(w, p, c, net::wq_send_sb(w, c.fd, c.out, sb))
+}
+
+fn cconn_send_str(w : World, p : net::Poller, c : CConn, s : String) -> Unit {
+  let _ = cconn_update_write(w, p, c, net::wq_send(w, c.fd, c.out, s))
+}
+
 fn slink_send(w : World, p : net::Poller, sl : ShardLink, msg : String) -> Unit {
-  net::wq_push(sl.out, msg)
-  let _ = slink_flush(w, p, sl)
+  let _ = slink_update_write(w, p, sl, net::wq_send(w, sl.fd, sl.out, msg))
 }
 
 fn parse_http_one(raw : String, start : Int) -> (Int, String, String, String) {
@@ -582,6 +612,7 @@ fn coord_worker(
   let conns : Array[Option[CConn]] = []
   let pending : Map[Int, PendingOp] = Map::new()
   let mut next_rid = 1
+  let tx_sb = StringBuilder::with_capacity(512)
 
   while stop.load() == 0 {
     let n = net::poller_wait(w, poller, 50)
@@ -615,6 +646,9 @@ fn coord_worker(
           while true {
             let rn = tcp_read_nb(w, fd, sl.inbuf, 16384)
             if rn > 0 {
+              if rn < 16384 {
+                break
+              }
               continue
             } else {
               break
@@ -645,13 +679,16 @@ fn coord_worker(
                     match cconn_slot(conns, pop.client_fd) {
                       Some(cc) => {
                         if op_ch == 86 && sp >= 0 {
-                          let value = line.slice(sp + 1, line.length())
-                          let resp = "HTTP/1.1 200 OK\r\nContent-Length: " + value.length().to_string() + "\r\nConnection: keep-alive\r\n\r\n" + value
-                          net::wq_push(cc.out, resp)
+                          let vlen = line.length() - (sp + 1)
+                          tx_sb.reset()
+                          tx_sb.write_string("HTTP/1.1 200 OK\r\nContent-Length: ")
+                          tx_sb.write_string(vlen.to_string())
+                          tx_sb.write_string("\r\nConnection: keep-alive\r\n\r\n")
+                          tx_sb.write_substring(line, sp + 1, line.length())
+                          cconn_send_sb(w, poller, cc, tx_sb)
                         } else {
-                          net::wq_push(cc.out, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n")
+                          cconn_send_str(w, poller, cc, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n")
                         }
-                        let _ = cconn_flush(w, poller, cc)
                       }
                       None => ()
                     }
@@ -662,8 +699,7 @@ fn coord_worker(
                     if pop.remaining == 0 {
                       match cconn_slot(conns, pop.client_fd) {
                         Some(cc) => {
-                          net::wq_push(cc.out, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nOK")
-                          let _ = cconn_flush(w, poller, cc)
+                          cconn_send_str(w, poller, cc, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nOK")
                         }
                         None => ()
                       }
@@ -734,6 +770,9 @@ fn coord_worker(
               while true {
                 let rn = tcp_read_nb(w, fd, cc.inbuf, 16384)
                 if rn > 0 {
+                  if rn < 16384 {
+                    break
+                  }
                   continue
                 } else if net::is_again(rn) {
                   break
@@ -761,7 +800,13 @@ fn coord_worker(
                     let rid = next_rid
                     next_rid = next_rid + 1
                     pending.set(rid, PendingOp::{ client_fd: fd, kind: 0, remaining: 1, d0: "", d1: "", d2: "" })
-                    slink_send(w, poller, shards[sh], "G " + rid.to_string() + " " + key + "\n")
+                    tx_sb.reset()
+                    tx_sb.write_string("G ")
+                    tx_sb.write_string(rid.to_string())
+                    tx_sb.write_byte(b' ')
+                    tx_sb.write_string(key)
+                    tx_sb.write_byte(b'\n')
+                    slink_send_sb(w, poller, shards[sh], tx_sb)
                   } else if method == "PUT" && path.starts_with("/kv/") {
                     let key = path.slice(4, path.length())
                     let h = fnv1a32(key)
@@ -773,8 +818,24 @@ fn coord_worker(
                     let pop = PendingOp::{ client_fd: fd, kind: 1, remaining: 2, d0: "", d1: "", d2: "" }
                     pending.set(rid0, pop)
                     pending.set(rid1, pop)
-                    slink_send(w, poller, shards[p0], "P " + rid0.to_string() + " " + key + " " + body + "\n")
-                    slink_send(w, poller, shards[p1], "P " + rid1.to_string() + " " + key + " " + body + "\n")
+                    tx_sb.reset()
+                    tx_sb.write_string("P ")
+                    tx_sb.write_string(rid0.to_string())
+                    tx_sb.write_byte(b' ')
+                    tx_sb.write_string(key)
+                    tx_sb.write_byte(b' ')
+                    tx_sb.write_string(body)
+                    tx_sb.write_byte(b'\n')
+                    slink_send_sb(w, poller, shards[p0], tx_sb)
+                    tx_sb.reset()
+                    tx_sb.write_string("P ")
+                    tx_sb.write_string(rid1.to_string())
+                    tx_sb.write_byte(b' ')
+                    tx_sb.write_string(key)
+                    tx_sb.write_byte(b' ')
+                    tx_sb.write_string(body)
+                    tx_sb.write_byte(b'\n')
+                    slink_send_sb(w, poller, shards[p1], tx_sb)
                   } else if method == "GET" && path == "/digest" {
                     let pop = PendingOp::{ client_fd: fd, kind: 2, remaining: 3, d0: "", d1: "", d2: "" }
                     let r0 = next_rid

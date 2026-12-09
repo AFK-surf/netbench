@@ -3,7 +3,8 @@ import "net"
 fn parse_int(s : String) -> Int {
   let mut v = 0
   let mut i = 0
-  while i < s.length() {
+  let n = s.length()
+  while i < n {
     let c = s.code_unit_at(i)
     if c >= 48 && c <= 57 {
       v = v * 10 + (c - 48)
@@ -13,10 +14,10 @@ fn parse_int(s : String) -> Int {
   v
 }
 
-fn parse_i64(s : String) -> Int64 {
+fn parse_i64_range(s : String, lo : Int, hi : Int) -> Int64 {
   let mut v : Int64 = 0L
-  let mut i = 0
-  while i < s.length() {
+  let mut i = lo
+  while i < hi {
     let c = s.code_unit_at(i)
     if c >= 48 && c <= 57 {
       v = v * 10L + (c - 48).to_int64()
@@ -24,27 +25,6 @@ fn parse_i64(s : String) -> Int64 {
     i = i + 1
   }
   v
-}
-
-fn find_char(s : String, start : Int, ch : Int) -> Int {
-  let mut i = start
-  let n = s.length()
-  while i < n {
-    if s.code_unit_at(i) == ch {
-      return i
-    }
-    i = i + 1
-  }
-  -1
-}
-
-fn trim_cr(s : String) -> String {
-  let n = s.length()
-  if n > 0 && s.code_unit_at(n - 1) == 13 {
-    s.slice(0, n - 1)
-  } else {
-    s
-  }
 }
 
 fn write_ready(w : World, path : String) -> Unit {
@@ -65,23 +45,18 @@ fn fnv64_update(h0 : Int64, s : String) -> Int64 {
   h
 }
 
-fn hex_nibble(v : Int) -> Char {
-  if v < 10 {
-    (48 + v).unsafe_to_char()
-  } else {
-    (87 + v).unsafe_to_char()
-  }
-}
-
-fn hex_pad(v : Int64, digits : Int) -> String {
-  let sb = StringBuilder::with_capacity(digits + 2)
+fn write_hex(sb : StringBuilder, v : Int64, digits : Int) -> Unit {
   let mut shift = (digits - 1) * 4
   while shift >= 0 {
     let nib = ((v >> shift.to_int64()) & 15L).to_int()
-    sb.write_char(hex_nibble(nib))
+    let ch = if nib < 10 { 48 + nib } else { 87 + nib }
+    sb.write_byte(ch.to_byte())
     shift = shift - 4
   }
-  sb.to_string()
+}
+
+fn write_u64(sb : StringBuilder, v : Int64) -> Unit {
+  sb.write_string(v.to_string())
 }
 
 fn make_crc32_table() -> ImmArray[Int64] {
@@ -104,20 +79,58 @@ fn make_crc32_table() -> ImmArray[Int64] {
   ImmArray::from_array(tab)
 }
 
-fn crc32_ieee(tab : ImmArray[Int64], s : String) -> Int64 {
+fn crc32_ieee_step(tab : ImmArray[Int64], c0 : Int64, b : Int64) -> Int64 {
+  let idx = ((c0 ^ b) & 255L).to_int()
+  tab[idx] ^ ((c0 >> 8L) & 0x00FFFFFFL)
+}
+
+fn crc32_ieee_u64_colon_str(tab : ImmArray[Int64], idx_val : Int64, op : String) -> Int64 {
   let mut c : Int64 = 0xFFFFFFFFL
+  if idx_val == 0L {
+    c = crc32_ieee_step(tab, c, 48L)
+  } else {
+    let mut div : Int64 = 1L
+    let mut tmp = idx_val / 10L
+    while tmp > 0L {
+      div = div * 10L
+      tmp = tmp / 10L
+    }
+    let mut rem = idx_val
+    while div > 0L {
+      let d = rem / div
+      c = crc32_ieee_step(tab, c, 48L + d)
+      rem = rem % div
+      div = div / 10L
+    }
+  }
+  c = crc32_ieee_step(tab, c, 58L) // ':'
   let mut i = 0
-  let n = s.length()
+  let n = op.length()
   while i < n {
-    let b = s.code_unit_at(i).to_int64()
-    let idx = ((c ^ b) & 255L).to_int()
-    c = tab[idx] ^ ((c >> 8L) & 0x00FFFFFFL)
+    let b = op.code_unit_at(i).to_int64()
+    c = crc32_ieee_step(tab, c, b)
     i = i + 1
   }
   (c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
 }
 
-struct WalEntry {
+fn crc32_ieee_ranges(tab : ImmArray[Int64], raw : String, a_lo : Int, a_hi : Int, b_lo : Int, b_hi : Int) -> Int64 {
+  let mut c : Int64 = 0xFFFFFFFFL
+  let mut i = a_lo
+  while i < a_hi {
+    c = crc32_ieee_step(tab, c, raw.code_unit_at(i).to_int64())
+    i = i + 1
+  }
+  c = crc32_ieee_step(tab, c, 58L) // ':'
+  i = b_lo
+  while i < b_hi {
+    c = crc32_ieee_step(tab, c, raw.code_unit_at(i).to_int64())
+    i = i + 1
+  }
+  (c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+}
+
+val struct WalEntry {
   index : Int64
   crc : Int64
   op : String
@@ -145,8 +158,7 @@ fn rconn_set(conns : Array[Option[RConn]], fd : Int, v : Option[RConn]) -> Unit 
   conns[fd] = v
 }
 
-fn rconn_flush(w : World, p : net::Poller, c : RConn) -> Bool {
-  let r = net::wq_flush(w, c.fd, c.out)
+fn rconn_update_write(w : World, p : net::Poller, c : RConn, r : Int) -> Bool {
   if r < 0 {
     return false
   }
@@ -156,6 +168,18 @@ fn rconn_flush(w : World, p : net::Poller, c : RConn) -> Bool {
     let _ = net::poller_mod(w, p, c.fd, net::interest(true, want_w))
   }
   true
+}
+
+fn rconn_flush(w : World, p : net::Poller, c : RConn) -> Bool {
+  rconn_update_write(w, p, c, net::wq_flush(w, c.fd, c.out))
+}
+
+fn rconn_send_sb(w : World, p : net::Poller, c : RConn, sb : StringBuilder) -> Bool {
+  rconn_update_write(w, p, c, net::wq_send_sb(w, c.fd, c.out, sb))
+}
+
+fn rconn_send_str(w : World, p : net::Poller, c : RConn, s : String) -> Bool {
+  rconn_update_write(w, p, c, net::wq_send(w, c.fd, c.out, s))
 }
 
 // ---------------- Follower Node (Aligned Per-Line ACK Flush) ----------------
@@ -175,11 +199,12 @@ fn run_follower(w : World, port : Int, ready : String) -> Int {
   write_ready(w, ready)
 
   let conns : Array[Option[RConn]] = []
-  let wal : Array[WalEntry] = []
+  let wal : Array[WalEntry] = Array::with_capacity(65536)
   let mut last_idx : Int64 = 0L
   let mut applied_idx : Int64 = 0L
   let mut state_hash : Int64 = 2166136261L
   let mut running = true
+  let resp = StringBuilder::with_capacity(256)
 
   while running {
     let n = net::poller_wait(w, poller, 50)
@@ -200,7 +225,7 @@ fn run_follower(w : World, port : Int, ready : String) -> Int {
           rconn_set(
             conns,
             cfd,
-            Some(RConn::{ fd: cfd, inbuf: StringBuilder(), out: net::write_queue_new(), writing: false }),
+            Some(RConn::{ fd: cfd, inbuf: StringBuilder::with_capacity(16384), out: net::write_queue_new(), writing: false }),
           )
         }
       } else {
@@ -216,6 +241,9 @@ fn run_follower(w : World, port : Int, ready : String) -> Int {
               while true {
                 let rn = tcp_read_nb(w, fd, c.inbuf, 16384)
                 if rn > 0 {
+                  if rn < 16384 {
+                    break
+                  }
                   continue
                 } else if net::is_again(rn) {
                   break
@@ -226,79 +254,96 @@ fn run_follower(w : World, port : Int, ready : String) -> Int {
               }
               if c.inbuf.length() > 0 {
                 let raw = c.inbuf.to_string()
-                let resp = StringBuilder()
+                let raw_len = raw.length()
                 let mut pos = 0
-                while true {
-                  let nl = find_char(raw, pos, 10)
-                  if nl < 0 {
+                while pos < raw_len {
+                  let rem = raw.view(pos, raw_len)
+                  let rel_nl = rem.index_of_byte(b'\n')
+                  if rel_nl < 0 {
                     break
                   }
-                  let line = trim_cr(raw.slice(pos, nl))
+                  let nl = pos + rel_nl
+                  let line_end = if nl > pos && raw.code_unit_at(nl - 1) == 13 { nl - 1 } else { nl }
+                  let line_lo = pos
+                  let lv = raw.view(line_lo, line_end)
+                  let llen = line_end - line_lo
                   pos = nl + 1
                   resp.reset()
-                  if line.starts_with("AE ") {
-                    let s1 = find_char(line, 3, 32)
-                    let s2 = find_char(line, s1 + 1, 32)
-                    let s3 = find_char(line, s2 + 1, 32)
-                    let s4 = find_char(line, s3 + 1, 32)
-                    if s1 > 0 && s2 > 0 && s3 > 0 && s4 > 0 {
-                      let term = line.slice(3, s1)
-                      let idx_s = line.slice(s1 + 1, s2)
-                      let idx = parse_i64(idx_s)
-                      let prev_idx = parse_i64(line.slice(s2 + 1, s3))
-                      let commit_idx = parse_i64(line.slice(s3 + 1, s4))
-                      let op = line.slice(s4 + 1, line.length())
-                      if prev_idx != last_idx {
-                        resp.write_string("NACK ")
-                        resp.write_string(term)
-                        resp.write_string(" ")
-                        resp.write_string(last_idx.to_string())
-                        resp.write_string("\n")
-                      } else {
-                        let crc = crc32_ieee(crc_tab, idx_s + ":" + op)
-                        wal.push(WalEntry::{ index: idx, crc: crc, op: op })
-                        last_idx = idx
-                        while applied_idx < commit_idx && applied_idx < last_idx {
-                          applied_idx = applied_idx + 1L
-                          state_hash = fnv64_update(state_hash, wal[(applied_idx - 1L).to_int()].op)
+                  if llen > 3 && lv.starts_with("AE ") {
+                    let a0 = line_lo + 3
+                    let r1 = raw.view(a0, line_end).index_of_byte(b' ')
+                    if r1 > 0 {
+                      let s1 = a0 + r1
+                      let a1 = s1 + 1
+                      let r2 = raw.view(a1, line_end).index_of_byte(b' ')
+                      if r2 > 0 {
+                        let s2 = a1 + r2
+                        let a2 = s2 + 1
+                        let r3 = raw.view(a2, line_end).index_of_byte(b' ')
+                        if r3 > 0 {
+                          let s3 = a2 + r3
+                          let a3 = s3 + 1
+                          let r4 = raw.view(a3, line_end).index_of_byte(b' ')
+                          if r4 > 0 {
+                            let s4 = a3 + r4
+                            let idx = parse_i64_range(raw, a1, s2)
+                            let prev_idx = parse_i64_range(raw, a2, s3)
+                            let commit_idx = parse_i64_range(raw, a3, s4)
+                            if prev_idx != last_idx {
+                              resp.write_string("NACK ")
+                              resp.write_substring(raw, a0, s1)
+                              resp.write_byte(b' ')
+                              write_u64(resp, last_idx)
+                              resp.write_byte(b'\n')
+                            } else {
+                              let op_lo = s4 + 1
+                              let crc = crc32_ieee_ranges(crc_tab, raw, a1, s2, op_lo, line_end)
+                              let op = raw.slice(op_lo, line_end)
+                              wal.push(WalEntry::{ index: idx, crc: crc, op: op })
+                              last_idx = idx
+                              while applied_idx < commit_idx && applied_idx < last_idx {
+                                applied_idx = applied_idx + 1L
+                                state_hash = fnv64_update(state_hash, wal[(applied_idx - 1L).to_int()].op)
+                              }
+                              resp.write_string("ACK ")
+                              resp.write_substring(raw, a0, s1)
+                              resp.write_byte(b' ')
+                              resp.write_substring(raw, a1, s2)
+                              resp.write_byte(b' ')
+                              write_hex(resp, crc, 8)
+                              resp.write_byte(b'\n')
+                            }
+                          }
                         }
-                        resp.write_string("ACK ")
-                        resp.write_string(term)
-                        resp.write_string(" ")
-                        resp.write_string(idx_s)
-                        resp.write_string(" ")
-                        resp.write_string(hex_pad(crc, 8))
-                        resp.write_string("\n")
                       }
                     }
-                  } else if line.starts_with("SYNC ") {
-                    let commit_idx = parse_i64(line.slice(5, line.length()))
+                  } else if llen > 5 && lv.starts_with("SYNC ") {
+                    let commit_idx = parse_i64_range(raw, line_lo + 5, line_end)
                     while applied_idx < commit_idx && applied_idx < last_idx {
                       applied_idx = applied_idx + 1L
                       state_hash = fnv64_update(state_hash, wal[(applied_idx - 1L).to_int()].op)
                     }
                     resp.write_string("STATE ")
-                    resp.write_string(last_idx.to_string())
-                    resp.write_string(" ")
-                    resp.write_string(applied_idx.to_string())
-                    resp.write_string(" ")
-                    resp.write_string(hex_pad(state_hash, 14))
-                    resp.write_string("\n")
-                  } else if line == "QUIT" {
+                    write_u64(resp, last_idx)
+                    resp.write_byte(b' ')
+                    write_u64(resp, applied_idx)
+                    resp.write_byte(b' ')
+                    write_hex(resp, state_hash, 14)
+                    resp.write_byte(b'\n')
+                  } else if lv.eq_str("QUIT") {
                     resp.write_string("BYE\n")
                     running = false
                   }
                   if resp.length() > 0 {
-                    net::wq_push(c.out, resp.to_string())
-                    let _ = rconn_flush(w, poller, c)
+                    let _ = rconn_send_sb(w, poller, c, resp)
                   }
                   if !running {
                     break
                   }
                 }
                 c.inbuf.reset()
-                if pos < raw.length() {
-                  c.inbuf.write_string(raw.slice(pos, raw.length()))
+                if pos < raw_len {
+                  c.inbuf.write_substring(raw, pos, raw_len)
                 }
               }
             }
@@ -319,157 +364,197 @@ fn run_follower(w : World, port : Int, ready : String) -> Int {
   0
 }
 
-// ---------------- Leader Node (Multi-Worker Client I/O + Dedicated Follower Links, Aligned with Go/Elixir) ----------------
+// ---------------- Leader Node (Single Outer Mutex[LeaderCore], Aligned with Go) ----------------
 
-struct Waiter {
+val struct Waiter {
   wid : Int
   client_fd : Int
   req_id : String
 }
 
-struct ClientReply {
+val struct ClientReply {
   fd : Int
   msg : String
   is_quit : Bool
 }
 
 struct WorkerMailbox {
-  pfd : Int
-  wake_read_fd : Int
-  wake_write_fd : Int
+  waker : net::WakeHandle
   pending : Mutex[Array[ClientReply]]
 }
 
-struct CommitWake {
+val struct CommitWake {
   wid : Int
   fd : Int
-  msg : String
+  req_id : String
+  index : Int64
+  crc : Int64
 }
 
-// Strict single-outer-lock protocol: always lock `meta` before touching `wal`, `waiters`, or `stat_str`.
-// meta indices:
-//   0=last_idx, 1=commit_idx, 2=state_hash, 3=match0, 4=match1,
-//   5=stat_wid, 6=stat_fd, 7=quit_wid, 8=quit_fd, 9=quit_byes
+struct LeaderCore {
+  mut last_idx : Int64
+  mut commit_idx : Int64
+  mut state_hash : Int64
+  mut match0 : Int64
+  mut match1 : Int64
+  mut stat_wid : Int
+  mut stat_fd : Int
+  mut quit_wid : Int
+  mut quit_fd : Int
+  mut quit_byes : Int
+  mut stat0 : String
+  mut stat1 : String
+  wal : Array[WalEntry]
+  waiters : Map[Int64, Waiter]
+  f0_q : Array[String]
+  mut f0_head : Int
+  f1_q : Array[String]
+  mut f1_head : Int
+}
+
 struct LeaderShared {
-  meta : Mutex[Array[Int64]]
-  stat_str : Mutex[Array[String]]
-  wal : Mutex[Array[WalEntry]]
-  waiters : Mutex[Map[Int64, Waiter]]
+  core : Mutex[LeaderCore]
   crc_tab : ImmArray[Int64]
-  f0_ch : Channel[String]
-  f1_ch : Channel[String]
+  f0_waker : net::WakeHandle
+  f1_waker : net::WakeHandle
   mailboxes : ImmArray[WorkerMailbox]
   stop : AtomicInt
 }
 
 fn mailbox_send(w : World, mb : WorkerMailbox, fd : Int, msg : String, is_quit : Bool) -> Unit {
   let need_wake = mb.pending.with_lock(fn(q : Array[ClientReply]) -> Bool {
+    let was_empty = q.length() == 0
     q.push(ClientReply::{ fd: fd, msg: msg, is_quit: is_quit })
-    q.length() == 1
+    was_empty
   })
   if need_wake {
-    let _ = poll_wakeup_signal(w, mb.wake_write_fd)
+    let _ = net::waker_wake(w, mb.waker)
+  }
+}
+
+fn mailbox_send_batch(w : World, mb : WorkerMailbox, items : Array[ClientReply]) -> Unit {
+  let n = items.length()
+  if n == 0 {
+    return
+  }
+  let need_wake = mb.pending.with_lock(fn(q : Array[ClientReply]) -> Bool {
+    let was_empty = q.length() == 0
+    let mut i = 0
+    while i < n {
+      q.push(items[i])
+      i = i + 1
+    }
+    was_empty
+  })
+  items.clear()
+  if need_wake {
+    let _ = net::waker_wake(w, mb.waker)
   }
 }
 
 fn wake_all_leader_workers(w : World, st : LeaderShared) -> Unit {
   let mut i = 0
   while i < st.mailboxes.length() {
-    let _ = poll_wakeup_signal(w, st.mailboxes[i].wake_write_fd)
+    let _ = net::waker_wake(w, st.mailboxes[i].waker)
     i = i + 1
   }
+  let _ = net::waker_wake(w, st.f0_waker)
+  let _ = net::waker_wake(w, st.f1_waker)
 }
 
-fn follower_writer_thread(w : World, fd : Int, ch : Channel[String], stop : AtomicInt) -> Unit {
-  while stop.load() == 0 {
-    match ch.recv() {
-      Some(first) => {
-        if first == "" {
-          break
-        }
-        let sb = StringBuilder::with_capacity(2048)
-        sb.write_string(first)
-        let mut batched = 0
-        while batched < 63 {
-          match ch.try_recv() {
-            Ok(Some(more)) => {
-              if more == "" {
-                break
-              }
-              sb.write_string(more)
-              batched = batched + 1
-            }
-            _ => break
-          }
-        }
-        if tcp_write(w, fd, sb.to_string()) < 0 {
-          break
-        }
+fn on_follower_ack(
+  w : World,
+  st : LeaderShared,
+  fid : Int,
+  idx : Int64,
+  wakes_buf : Array[CommitWake],
+  per_worker : Array[Array[ClientReply]],
+  msg_sb : StringBuilder,
+) -> Unit {
+  wakes_buf.clear()
+  st.core.with_lock(fn(core : LeaderCore) -> Unit {
+    if fid == 0 {
+      if idx > core.match0 {
+        core.match0 = idx
       }
-      None => break
+    } else if idx > core.match1 {
+      core.match1 = idx
     }
-  }
-}
-
-fn on_follower_ack(w : World, st : LeaderShared, fid : Int, idx : Int64) -> Unit {
-  let wakes = st.meta.with_lock(fn(m : Array[Int64]) -> ImmArray[CommitWake] {
-    let out : Array[CommitWake] = []
-    let mslot = if fid == 0 { 3 } else { 4 }
-    if idx > m[mslot] {
-      m[mslot] = idx
+    let mut quorum = if core.match0 > core.match1 { core.match0 } else { core.match1 }
+    if quorum > core.last_idx {
+      quorum = core.last_idx
     }
-    let mut quorum = if m[3] > m[4] { m[3] } else { m[4] }
-    if quorum > m[0] {
-      quorum = m[0]
+    while core.commit_idx < quorum {
+      let next_ci = core.commit_idx + 1L
+      core.commit_idx = next_ci
+      let e = core.wal[(next_ci - 1L).to_int()]
+      core.state_hash = fnv64_update(core.state_hash, e.op)
+      match core.waiters.get(next_ci) {
+        Some(wt) => {
+          core.waiters.remove(next_ci)
+          wakes_buf.push(CommitWake::{ wid: wt.wid, fd: wt.client_fd, req_id: wt.req_id, index: e.index, crc: e.crc })
+        }
+        None => ()
+      }
     }
-    if m[1] < quorum {
-      st.wal.with_lock(fn(wal : Array[WalEntry]) -> Unit {
-        st.waiters.with_lock(fn(wt_map : Map[Int64, Waiter]) -> Unit {
-          while m[1] < quorum {
-            let next_ci = m[1] + 1L
-            m[1] = next_ci
-            let e = wal[(next_ci - 1L).to_int()]
-            m[2] = fnv64_update(m[2], e.op)
-            match wt_map.get(next_ci) {
-              Some(wt) => {
-                wt_map.remove(next_ci)
-                let msg = "COMMIT " + wt.req_id + " " + e.index.to_string() + " " + hex_pad(e.crc, 8) + "\n"
-                out.push(CommitWake::{ wid: wt.wid, fd: wt.client_fd, msg: msg })
-              }
-              None => ()
-            }
-          }
-        })
-      })
-    }
-    ImmArray::from_array(out)
   })
 
+  let wn = wakes_buf.length()
+  if wn == 0 {
+    return
+  }
   let mut i = 0
-  while i < wakes.length() {
-    let cw = wakes[i]
-    mailbox_send(w, st.mailboxes[cw.wid], cw.fd, cw.msg, false)
+  while i < wn {
+    let cw = wakes_buf[i]
+    msg_sb.reset()
+    msg_sb.write_string("COMMIT ")
+    msg_sb.write_string(cw.req_id)
+    msg_sb.write_byte(b' ')
+    write_u64(msg_sb, cw.index)
+    msg_sb.write_byte(b' ')
+    write_hex(msg_sb, cw.crc, 8)
+    msg_sb.write_byte(b'\n')
+    per_worker[cw.wid].push(ClientReply::{ fd: cw.fd, msg: msg_sb.to_string(), is_quit: false })
     i = i + 1
+  }
+  let nw = per_worker.length()
+  let mut wi = 0
+  while wi < nw {
+    if per_worker[wi].length() > 0 {
+      mailbox_send_batch(w, st.mailboxes[wi], per_worker[wi])
+    }
+    wi = wi + 1
   }
 }
 
 fn on_follower_state(w : World, st : LeaderShared, fid : Int, line : String) -> Unit {
-  let (send_wid, send_fd, out) = st.meta.with_lock(fn(m : Array[Int64]) -> (Int, Int, String) {
-    st.stat_str.with_lock(fn(ss : Array[String]) -> (Int, Int, String) {
-      ss[fid] = line
-      if m[6] >= 0L && ss[0].length() > 0 && ss[1].length() > 0 {
-        let sw = m[5].to_int()
-        let sf = m[6].to_int()
-        let s = "STATE " + m[1].to_string() + " " + hex_pad(m[2], 14) + " f1=[" + ss[0] + "] f2=[" + ss[1] + "]\n"
-        m[5] = -1L
-        m[6] = -1L
-        ss[0] = ""
-        ss[1] = ""
-        (sw, sf, s)
-      } else {
-        (-1, -1, "")
-      }
-    })
+  let (send_wid, send_fd, out) = st.core.with_lock(fn(core : LeaderCore) -> (Int, Int, String) {
+    if fid == 0 {
+      core.stat0 = line
+    } else {
+      core.stat1 = line
+    }
+    if core.stat_fd >= 0 && core.stat0.length() > 0 && core.stat1.length() > 0 {
+      let sw = core.stat_wid
+      let sf = core.stat_fd
+      let sb = StringBuilder::with_capacity(128)
+      sb.write_string("STATE ")
+      write_u64(sb, core.commit_idx)
+      sb.write_byte(b' ')
+      write_hex(sb, core.state_hash, 14)
+      sb.write_string(" f1=[")
+      sb.write_string(core.stat0)
+      sb.write_string("] f2=[")
+      sb.write_string(core.stat1)
+      sb.write_string("]\n")
+      core.stat_wid = -1
+      core.stat_fd = -1
+      core.stat0 = ""
+      core.stat1 = ""
+      (sw, sf, sb.to_string())
+    } else {
+      (-1, -1, "")
+    }
   })
 
   if send_wid >= 0 && send_fd >= 0 {
@@ -478,13 +563,13 @@ fn on_follower_state(w : World, st : LeaderShared, fid : Int, line : String) -> 
 }
 
 fn on_follower_bye(w : World, st : LeaderShared) -> Unit {
-  let (send_wid, send_fd) = st.meta.with_lock(fn(m : Array[Int64]) -> (Int, Int) {
-    m[9] = m[9] + 1L
-    if m[9] >= 2L && m[8] >= 0L {
-      let sw = m[7].to_int()
-      let sf = m[8].to_int()
-      m[7] = -1L
-      m[8] = -1L
+  let (send_wid, send_fd) = st.core.with_lock(fn(core : LeaderCore) -> (Int, Int) {
+    core.quit_byes = core.quit_byes + 1
+    if core.quit_byes >= 2 && core.quit_fd >= 0 {
+      let sw = core.quit_wid
+      let sf = core.quit_fd
+      core.quit_wid = -1
+      core.quit_fd = -1
       (sw, sf)
     } else {
       (-1, -1)
@@ -496,42 +581,188 @@ fn on_follower_bye(w : World, st : LeaderShared) -> Unit {
   }
 }
 
-fn follower_reader_thread(w : World, fid : Int, fd : Int, st : LeaderShared) -> Unit {
-  let inbuf = StringBuilder::with_capacity(16384)
-  while st.stop.load() == 0 {
-    let chunk = tcp_read(w, fd, 16384)
-    if chunk.length() == 0 {
-      break
-    }
-    inbuf.write_string(chunk)
-    let raw = inbuf.to_string()
-    let mut pos = 0
-    while true {
-      let nl = find_char(raw, pos, 10)
-      if nl < 0 {
-        break
-      }
-      let line = trim_cr(raw.slice(pos, nl))
-      pos = nl + 1
-      if line.starts_with("ACK ") {
-        let s1 = find_char(line, 4, 32)
-        if s1 > 0 {
-          let s2 = find_char(line, s1 + 1, 32)
-          let idx_s = if s2 > 0 { line.slice(s1 + 1, s2) } else { line.slice(s1 + 1, line.length()) }
-          on_follower_ack(w, st, fid, parse_i64(idx_s))
+fn follower_drain_out(
+  w : World,
+  poller : net::Poller,
+  fc : RConn,
+  fid : Int,
+  st : LeaderShared,
+  batch : Array[String],
+  out_sb : StringBuilder,
+) -> Bool {
+  while true {
+    batch.clear()
+    let more = st.core.with_lock(fn(core : LeaderCore) -> Bool {
+      if fid == 0 {
+        let len = core.f0_q.length()
+        let avail = len - core.f0_head
+        if avail <= 0 {
+          return false
         }
-      } else if line.starts_with("STATE ") {
-        on_follower_state(w, st, fid, line)
-      } else if line == "BYE" {
-        on_follower_bye(w, st)
-        return
+        let take = if avail > 64 { 64 } else { avail }
+        let mut i = 0
+        while i < take {
+          batch.push(core.f0_q[core.f0_head + i])
+          i = i + 1
+        }
+        core.f0_head = core.f0_head + take
+        if core.f0_head >= len {
+          core.f0_q.clear()
+          core.f0_head = 0
+          return false
+        }
+        true
+      } else {
+        let len = core.f1_q.length()
+        let avail = len - core.f1_head
+        if avail <= 0 {
+          return false
+        }
+        let take = if avail > 64 { 64 } else { avail }
+        let mut i = 0
+        while i < take {
+          batch.push(core.f1_q[core.f1_head + i])
+          i = i + 1
+        }
+        core.f1_head = core.f1_head + take
+        if core.f1_head >= len {
+          core.f1_q.clear()
+          core.f1_head = 0
+          return false
+        }
+        true
       }
+    })
+    let bn = batch.length()
+    if bn == 0 {
+      return true
     }
-    inbuf.reset()
-    if pos < raw.length() {
-      inbuf.write_string(raw.slice(pos, raw.length()))
+    out_sb.reset()
+    let mut bi = 0
+    while bi < bn {
+      out_sb.write_string(batch[bi])
+      bi = bi + 1
+    }
+    if !rconn_send_sb(w, poller, fc, out_sb) {
+      return false
+    }
+    if !more {
+      return true
     }
   }
+  true
+}
+
+fn follower_io_thread(w : World, fid : Int, fd : Int, waker : net::WakeHandle, st : LeaderShared) -> Unit {
+  let _ = tcp_set_nonblock(w, fd, true)
+  let poller = match net::poller_new(w) {
+    Ok(p) => p
+    Err(_) => return
+  }
+  if !net::poller_attach_waker(w, poller, waker) {
+    net::poller_close(w, poller)
+    return
+  }
+  let _ = net::poller_add(w, poller, fd, net::EV_READ)
+  let wake_fd = net::waker_fd(waker)
+  let fc = RConn::{ fd: fd, inbuf: StringBuilder::with_capacity(16384), out: net::write_queue_new(), writing: false }
+  let batch : Array[String] = Array::with_capacity(64)
+  let out_sb = StringBuilder::with_capacity(8192)
+  let wakes_buf : Array[CommitWake] = Array::with_capacity(64)
+  let per_worker : Array[Array[ClientReply]] = []
+  let nw = st.mailboxes.length()
+  let mut wi = 0
+  while wi < nw {
+    per_worker.push(Array::with_capacity(32))
+    wi = wi + 1
+  }
+  let msg_sb = StringBuilder::with_capacity(128)
+  let mut running = true
+
+  while running && st.stop.load() == 0 {
+    let n = net::poller_wait(w, poller, 50)
+    if n <= 0 {
+      continue
+    }
+    let mut i = 0
+    while i < n {
+      let efd = poller.fds[i]
+      let ev = poller.events[i]
+      if efd == wake_fd {
+        let _ = net::waker_drain(w, waker)
+        if !follower_drain_out(w, poller, fc, fid, st, batch, out_sb) {
+          running = false
+          break
+        }
+      } else if efd == fd {
+        if net::has_event(ev, net::EV_WRITE) {
+          if !rconn_flush(w, poller, fc) {
+            running = false
+            break
+          }
+        }
+        if net::has_event(ev, net::EV_READ) || net::has_event(ev, net::EV_ERR) {
+          while true {
+            let rn = tcp_read_nb(w, fd, fc.inbuf, 16384)
+            if rn > 0 {
+              if rn < 16384 {
+                break
+              }
+              continue
+            } else if net::is_again(rn) {
+              break
+            } else {
+              running = false
+              break
+            }
+          }
+          if fc.inbuf.length() > 0 {
+            let raw = fc.inbuf.to_string()
+            let raw_len = raw.length()
+            let mut pos = 0
+            while pos < raw_len {
+              let rem = raw.view(pos, raw_len)
+              let rel_nl = rem.index_of_byte(b'\n')
+              if rel_nl < 0 {
+                break
+              }
+              let nl = pos + rel_nl
+              let line_end = if nl > pos && raw.code_unit_at(nl - 1) == 13 { nl - 1 } else { nl }
+              let line_lo = pos
+              let lv = raw.view(line_lo, line_end)
+              let llen = line_end - line_lo
+              pos = nl + 1
+              if llen > 4 && lv.starts_with("ACK ") {
+                let a0 = line_lo + 4
+                let r1 = raw.view(a0, line_end).index_of_byte(b' ')
+                if r1 > 0 {
+                  let a1 = a0 + r1 + 1
+                  let r2 = raw.view(a1, line_end).index_of_byte(b' ')
+                  let idx_hi = if r2 > 0 { a1 + r2 } else { line_end }
+                  let idx = parse_i64_range(raw, a1, idx_hi)
+                  on_follower_ack(w, st, fid, idx, wakes_buf, per_worker, msg_sb)
+                }
+              } else if llen > 6 && lv.starts_with("STATE ") {
+                on_follower_state(w, st, fid, raw.slice(line_lo, line_end))
+              } else if lv.eq_str("BYE") {
+                on_follower_bye(w, st)
+                running = false
+                break
+              }
+            }
+            fc.inbuf.reset()
+            if pos < raw_len {
+              fc.inbuf.write_substring(raw, pos, raw_len)
+            }
+          }
+        }
+      }
+      i = i + 1
+    }
+  }
+  let _ = net::poller_del(w, poller, fd)
+  net::waker_close(w, poller, waker)
+  net::poller_close(w, poller)
 }
 
 fn leader_client_worker(
@@ -542,9 +773,21 @@ fn leader_client_worker(
   ready_ch : Channel[Int],
 ) -> Unit {
   let mb = st.mailboxes[wid]
-  let poller = net::Poller::{ pfd: mb.pfd, fds: [], events: [] }
+  let poller = match net::poller_new(w) {
+    Ok(p) => p
+    Err(_) => {
+      let _ = ready_ch.send(-1)
+      return
+    }
+  }
+  if !net::poller_attach_waker(w, poller, mb.waker) {
+    net::poller_close(w, poller)
+    let _ = ready_ch.send(-1)
+    return
+  }
   let lfd = tcp_listen_reuse(w, "127.0.0.1", port)
   if lfd < 0 {
+    net::poller_close(w, poller)
     let _ = ready_ch.send(-1)
     return
   }
@@ -553,7 +796,9 @@ fn leader_client_worker(
   let _ = ready_ch.send(1)
 
   let conns : Array[Option[RConn]] = []
-  let wake_fd = mb.wake_read_fd
+  let replies : Array[ClientReply] = Array::with_capacity(64)
+  let ae_sb = StringBuilder::with_capacity(256)
+  let wake_fd = net::waker_fd(mb.waker)
 
   while st.stop.load() == 0 {
     let n = net::poller_wait(w, poller, 50)
@@ -565,32 +810,30 @@ fn leader_client_worker(
       let fd = poller.fds[i]
       let ev = poller.events[i]
       if fd == wake_fd {
-        let _ = poll_wakeup_drain(w, wake_fd)
-        let replies = mb.pending.with_lock(fn(q : Array[ClientReply]) -> ImmArray[ClientReply] {
-          let tmp : Array[ClientReply] = []
+        let _ = net::waker_drain(w, mb.waker)
+        replies.clear()
+        mb.pending.with_lock(fn(q : Array[ClientReply]) -> Unit {
+          let qn = q.length()
           let mut qi = 0
-          while qi < q.length() {
-            tmp.push(q[qi])
+          while qi < qn {
+            replies.push(q[qi])
             qi = qi + 1
           }
           q.clear()
-          ImmArray::from_array(tmp)
         })
+        let rn = replies.length()
         let mut ri = 0
-        while ri < replies.length() {
+        while ri < rn {
           let rep = replies[ri]
           match rconn_slot(conns, rep.fd) {
             Some(cc) => {
-              net::wq_push(cc.out, rep.msg)
-              let _ = rconn_flush(w, poller, cc)
+              let _ = rconn_send_str(w, poller, cc, rep.msg)
             }
             None => ()
           }
           if rep.is_quit {
             st.stop.store(1)
             wake_all_leader_workers(w, st)
-            let _ = st.f0_ch.send("")
-            let _ = st.f1_ch.send("")
           }
           ri = ri + 1
         }
@@ -604,7 +847,7 @@ fn leader_client_worker(
           rconn_set(
             conns,
             cfd,
-            Some(RConn::{ fd: cfd, inbuf: StringBuilder(), out: net::write_queue_new(), writing: false }),
+            Some(RConn::{ fd: cfd, inbuf: StringBuilder::with_capacity(1024), out: net::write_queue_new(), writing: false }),
           )
         }
       } else {
@@ -620,6 +863,9 @@ fn leader_client_worker(
               while true {
                 let rn = tcp_read_nb(w, fd, cc.inbuf, 16384)
                 if rn > 0 {
+                  if rn < 16384 {
+                    break
+                  }
                   continue
                 } else if net::is_again(rn) {
                   break
@@ -630,60 +876,101 @@ fn leader_client_worker(
               }
               if cc.inbuf.length() > 0 {
                 let raw = cc.inbuf.to_string()
+                let raw_len = raw.length()
                 let mut pos = 0
-                while true {
-                  let nl = find_char(raw, pos, 10)
-                  if nl < 0 {
+                while pos < raw_len {
+                  let rem = raw.view(pos, raw_len)
+                  let rel_nl = rem.index_of_byte(b'\n')
+                  if rel_nl < 0 {
                     break
                   }
-                  let line = trim_cr(raw.slice(pos, nl))
+                  let nl = pos + rel_nl
+                  let line_end = if nl > pos && raw.code_unit_at(nl - 1) == 13 { nl - 1 } else { nl }
+                  let line_lo = pos
+                  let lv = raw.view(line_lo, line_end)
+                  let llen = line_end - line_lo
                   pos = nl + 1
-                  if line.starts_with("PROP ") {
-                    let sp = find_char(line, 5, 32)
-                    if sp > 0 {
-                      let rid = line.slice(5, sp)
-                      let op = line.slice(sp + 1, line.length())
-                      st.meta.with_lock(fn(m : Array[Int64]) -> Unit {
-                        let prev = m[0]
+                  if llen > 5 && lv.starts_with("PROP ") {
+                    let a0 = line_lo + 5
+                    let r1 = raw.view(a0, line_end).index_of_byte(b' ')
+                    if r1 > 0 {
+                      let rid = raw.slice(a0, a0 + r1)
+                      let op = raw.slice(a0 + r1 + 1, line_end)
+                      let (w0, w1) = st.core.with_lock(fn(core : LeaderCore) -> (Bool, Bool) {
+                        let prev = core.last_idx
                         let idx = prev + 1L
-                        m[0] = idx
-                        let idx_s = idx.to_string()
-                        let crc = crc32_ieee(st.crc_tab, idx_s + ":" + op)
-                        st.wal.with_lock(fn(wal : Array[WalEntry]) -> Unit {
-                          wal.push(WalEntry::{ index: idx, crc: crc, op: op })
-                        })
-                        st.waiters.with_lock(fn(wt_map : Map[Int64, Waiter]) -> Unit {
-                          wt_map.set(idx, Waiter::{ wid: wid, client_fd: fd, req_id: rid })
-                        })
-                        let ae = "AE 1 " + idx_s + " " + prev.to_string() + " " + m[1].to_string() + " " + op + "\n"
-                        let _ = st.f0_ch.send(ae)
-                        let _ = st.f1_ch.send(ae)
+                        core.last_idx = idx
+                        let crc = crc32_ieee_u64_colon_str(st.crc_tab, idx, op)
+                        core.wal.push(WalEntry::{ index: idx, crc: crc, op: op })
+                        core.waiters.set(idx, Waiter::{ wid: wid, client_fd: fd, req_id: rid })
+                        ae_sb.reset()
+                        ae_sb.write_string("AE 1 ")
+                        write_u64(ae_sb, idx)
+                        ae_sb.write_byte(b' ')
+                        write_u64(ae_sb, prev)
+                        ae_sb.write_byte(b' ')
+                        write_u64(ae_sb, core.commit_idx)
+                        ae_sb.write_byte(b' ')
+                        ae_sb.write_string(op)
+                        ae_sb.write_byte(b'\n')
+                        let ae = ae_sb.to_string()
+                        let empty0 = core.f0_q.length() == core.f0_head
+                        let empty1 = core.f1_q.length() == core.f1_head
+                        core.f0_q.push(ae)
+                        core.f1_q.push(ae)
+                        (empty0, empty1)
                       })
+                      if w0 {
+                        let _ = net::waker_wake(w, st.f0_waker)
+                      }
+                      if w1 {
+                        let _ = net::waker_wake(w, st.f1_waker)
+                      }
                     }
-                  } else if line == "STAT" {
-                    st.meta.with_lock(fn(m : Array[Int64]) -> Unit {
-                      m[5] = wid.to_int64()
-                      m[6] = fd.to_int64()
-                      st.stat_str.with_lock(fn(ss : Array[String]) -> Unit {
-                        ss[0] = ""
-                        ss[1] = ""
-                      })
-                      let cmd = "SYNC " + m[1].to_string() + "\n"
-                      let _ = st.f0_ch.send(cmd)
-                      let _ = st.f1_ch.send(cmd)
+                  } else if lv.eq_str("STAT") {
+                    let (w0, w1) = st.core.with_lock(fn(core : LeaderCore) -> (Bool, Bool) {
+                      core.stat_wid = wid
+                      core.stat_fd = fd
+                      core.stat0 = ""
+                      core.stat1 = ""
+                      ae_sb.reset()
+                      ae_sb.write_string("SYNC ")
+                      write_u64(ae_sb, core.commit_idx)
+                      ae_sb.write_byte(b'\n')
+                      let cmd = ae_sb.to_string()
+                      let empty0 = core.f0_q.length() == core.f0_head
+                      let empty1 = core.f1_q.length() == core.f1_head
+                      core.f0_q.push(cmd)
+                      core.f1_q.push(cmd)
+                      (empty0, empty1)
                     })
-                  } else if line == "QUIT" {
-                    st.meta.with_lock(fn(m : Array[Int64]) -> Unit {
-                      m[7] = wid.to_int64()
-                      m[8] = fd.to_int64()
-                      let _ = st.f0_ch.send("QUIT\n")
-                      let _ = st.f1_ch.send("QUIT\n")
+                    if w0 {
+                      let _ = net::waker_wake(w, st.f0_waker)
+                    }
+                    if w1 {
+                      let _ = net::waker_wake(w, st.f1_waker)
+                    }
+                  } else if lv.eq_str("QUIT") {
+                    let (w0, w1) = st.core.with_lock(fn(core : LeaderCore) -> (Bool, Bool) {
+                      core.quit_wid = wid
+                      core.quit_fd = fd
+                      let empty0 = core.f0_q.length() == core.f0_head
+                      let empty1 = core.f1_q.length() == core.f1_head
+                      core.f0_q.push("QUIT\n")
+                      core.f1_q.push("QUIT\n")
+                      (empty0, empty1)
                     })
+                    if w0 {
+                      let _ = net::waker_wake(w, st.f0_waker)
+                    }
+                    if w1 {
+                      let _ = net::waker_wake(w, st.f1_waker)
+                    }
                   }
                 }
                 cc.inbuf.reset()
-                if pos < raw.length() {
-                  cc.inbuf.write_string(raw.slice(pos, raw.length()))
+                if pos < raw_len {
+                  cc.inbuf.write_substring(raw, pos, raw_len)
                 }
               }
             }
@@ -713,6 +1000,8 @@ fn leader_client_worker(
   }
   let _ = net::poller_del(w, poller, lfd)
   tcp_close(w, lfd)
+  net::waker_close(w, poller, mb.waker)
+  net::poller_close(w, poller)
 }
 
 fn run_leader(w : World, port : Int, workers : Int, ready : String, f1_port : Int, f2_port : Int) -> Int {
@@ -727,39 +1016,57 @@ fn run_leader(w : World, port : Int, workers : Int, ready : String, f1_port : In
   let mbs : Array[WorkerMailbox] = []
   let mut wi = 0
   while wi < nw {
-    let pfd = poll_create(w)
-    if pfd < 0 {
-      return 1
+    let waker = match net::waker_new(w) {
+      Ok(h) => h
+      Err(_) => return 1
     }
-    let packed = poll_wakeup_open(w)
-    if packed < 0L {
-      return 1
-    }
-    let rfd = ((packed >> 32L) & 0x7FFFFFFFL).to_int()
-    let wfd = (packed & 0x7FFFFFFFL).to_int()
-    let _ = poll_ctl(w, pfd, net::POLL_ADD, rfd, net::EV_READ)
-    mbs.push(WorkerMailbox::{ pfd: pfd, wake_read_fd: rfd, wake_write_fd: wfd, pending: Mutex::new([]) })
+    mbs.push(WorkerMailbox::{ waker: waker, pending: Mutex::new([]) })
     wi = wi + 1
   }
 
+  let f0_waker = match net::waker_new(w) {
+    Ok(h) => h
+    Err(_) => return 1
+  }
+  let f1_waker = match net::waker_new(w) {
+    Ok(h) => h
+    Err(_) => return 1
+  }
+
+  let core = LeaderCore::{
+    last_idx: 0L,
+    commit_idx: 0L,
+    state_hash: 2166136261L,
+    match0: 0L,
+    match1: 0L,
+    stat_wid: -1,
+    stat_fd: -1,
+    quit_wid: -1,
+    quit_fd: -1,
+    quit_byes: 0,
+    stat0: "",
+    stat1: "",
+    wal: Array::with_capacity(65536),
+    waiters: Map::new(),
+    f0_q: Array::with_capacity(256),
+    f0_head: 0,
+    f1_q: Array::with_capacity(256),
+    f1_head: 0,
+  }
+
   let st = LeaderShared::{
-    meta: Mutex::new([0L, 0L, 2166136261L, 0L, 0L, -1L, -1L, -1L, -1L, 0L]),
-    stat_str: Mutex::new(["", ""]),
-    wal: Mutex::new([]),
-    waiters: Mutex::new(Map::new()),
+    core: Mutex::new(core),
     crc_tab: make_crc32_table(),
-    f0_ch: Channel::new(4096),
-    f1_ch: Channel::new(4096),
+    f0_waker: f0_waker,
+    f1_waker: f1_waker,
     mailboxes: ImmArray::from_array(mbs),
     stop: AtomicInt::new(0),
   }
   let ready_ch : Channel[Int] = Channel::new(nw)
 
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit { follower_writer_thread(w, fd0, st.f0_ch, st.stop) })
-    spawn(s, fn() -> Unit { follower_writer_thread(w, fd1, st.f1_ch, st.stop) })
-    spawn(s, fn() -> Unit { follower_reader_thread(w, 0, fd0, st) })
-    spawn(s, fn() -> Unit { follower_reader_thread(w, 1, fd1, st) })
+    spawn(s, fn() -> Unit { follower_io_thread(w, 0, fd0, st.f0_waker, st) })
+    spawn(s, fn() -> Unit { follower_io_thread(w, 1, fd1, st.f1_waker, st) })
 
     let mut i = 0
     while i < nw {
@@ -777,14 +1084,6 @@ fn run_leader(w : World, port : Int, workers : Int, ready : String, f1_port : In
 
   tcp_close(w, fd0)
   tcp_close(w, fd1)
-  let mut ci = 0
-  while ci < st.mailboxes.length() {
-    let mb = st.mailboxes[ci]
-    let _ = poll_ctl(w, mb.pfd, net::POLL_DEL, mb.wake_read_fd, 0)
-    poll_wakeup_close(w, mb.wake_read_fd, mb.wake_write_fd)
-    poll_close(w, mb.pfd)
-    ci = ci + 1
-  }
   0
 }
 

@@ -3,4 +3,4 @@ name = "raft_log"
 version = "0.1.0"
 
 [dependencies]
-net = { path = "../std/net" }
+net = { git = "https://github.com/AFK-surf/pion", rev = "b20100de6d0ced1c372ad52260d83007c3c7b3ba", subdir = "std/net" }

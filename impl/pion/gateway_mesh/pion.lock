@@ -4,6 +4,13 @@ version = 1
 [[package]]
 name = "json"
 git = "https://github.com/AFK-surf/pion"
-ref = "rev:e5eaa5e0c82ea9c66d0163b7a7ed7a66022477f0"
-rev = "e5eaa5e0c82ea9c66d0163b7a7ed7a66022477f0"
+ref = "rev:b20100de6d0ced1c372ad52260d83007c3c7b3ba"
+rev = "b20100de6d0ced1c372ad52260d83007c3c7b3ba"
 subdir = "std/json"
+
+[[package]]
+name = "net"
+git = "https://github.com/AFK-surf/pion"
+ref = "rev:b20100de6d0ced1c372ad52260d83007c3c7b3ba"
+rev = "b20100de6d0ced1c372ad52260d83007c3c7b3ba"
+subdir = "std/net"
