@@ -221,7 +221,7 @@ fn auth_worker(w : World, st : AuthStore, port : Int, ready_ch : Channel[Int]) -
             if !drop && (net::has_event(ev, net::EV_READ) || net::has_event(ev, net::EV_ERR)) {
               while true {
                 let rn = tcp_read_nb(w, fd, c.inbuf, 16384)
-                if rn > 0 { continue } else if net::is_again(rn) { break } else { drop = true; break }
+                if rn > 0 { if rn < 16384 { break }; continue } else if net::is_again(rn) { break } else { drop = true; break }
               }
               if c.inbuf.length() > 0 {
                 let raw = c.inbuf.to_string()
@@ -438,7 +438,7 @@ fn backend_io_loop(
             if !drop && (net::has_event(ev, net::EV_READ) || net::has_event(ev, net::EV_ERR)) {
               while true {
                 let rn = tcp_read_nb(w, fd, c.inbuf, 16384)
-                if rn > 0 { continue } else if net::is_again(rn) { break } else { drop = true; break }
+                if rn > 0 { if rn < 16384 { break }; continue } else if net::is_again(rn) { break } else { drop = true; break }
               }
               if c.inbuf.length() > 0 {
                 let raw = c.inbuf.to_string()
@@ -655,7 +655,7 @@ fn gw_worker(
         if net::has_event(ev, net::EV_READ) || net::has_event(ev, net::EV_ERR) {
           while true {
             let rn = tcp_read_nb(w, fd, lc.inbuf, 16384)
-            if rn > 0 { continue } else { break }
+            if rn > 0 { if rn < 16384 { break }; continue } else { break }
           }
           if lc.inbuf.length() > 0 {
             let raw = lc.inbuf.to_string()
@@ -739,7 +739,7 @@ fn gw_worker(
             if !drop && (net::has_event(ev, net::EV_READ) || net::has_event(ev, net::EV_ERR)) {
               while true {
                 let rn = tcp_read_nb(w, fd, cc.inbuf, 16384)
-                if rn > 0 { continue } else if net::is_again(rn) { break } else { drop = true; break }
+                if rn > 0 { if rn < 16384 { break }; continue } else if net::is_again(rn) { break } else { drop = true; break }
               }
               if cc.inbuf.length() > 0 {
                 let raw = cc.inbuf.to_string()

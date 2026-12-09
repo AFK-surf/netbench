@@ -322,6 +322,9 @@ fn shard_worker(w : World, kv : ShardedKV, port : Int, ready_ch : Channel[Int]) 
               while true {
                 let rn = tcp_read_nb(w, fd, c.inbuf, 16384)
                 if rn > 0 {
+                  if rn < 16384 {
+                    break
+                  }
                   continue
                 } else if net::is_again(rn) {
                   break
@@ -643,6 +646,9 @@ fn coord_worker(
           while true {
             let rn = tcp_read_nb(w, fd, sl.inbuf, 16384)
             if rn > 0 {
+              if rn < 16384 {
+                break
+              }
               continue
             } else {
               break
@@ -764,6 +770,9 @@ fn coord_worker(
               while true {
                 let rn = tcp_read_nb(w, fd, cc.inbuf, 16384)
                 if rn > 0 {
+                  if rn < 16384 {
+                    break
+                  }
                   continue
                 } else if net::is_again(rn) {
                   break

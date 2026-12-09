@@ -42,6 +42,7 @@ struct TopicTargets {
 struct MailboxCore {
   fds_list : Array[ImmArray[Int]]
   msgs : Array[String]
+  peer_fwds : Array[String]
   accept_fds : Array[Int]
   accept_mesh : Array[Bool]
 }
@@ -118,7 +119,7 @@ fn topic_lookup_shared(st : BrokerShared, topic : String) -> TopicTargets {
 
 fn mailbox_push_accept(w : World, mb : WorkerMailbox, fd : Int, is_mesh : Bool) -> Unit {
   let need_wake = mb.pending.with_lock(fn(mc : MailboxCore) -> Bool {
-    let was_empty = mc.msgs.length() == 0 && mc.accept_fds.length() == 0
+    let was_empty = mc.msgs.length() == 0 && mc.peer_fwds.length() == 0 && mc.accept_fds.length() == 0
     mc.accept_fds.push(fd)
     mc.accept_mesh.push(is_mesh)
     was_empty
@@ -133,23 +134,31 @@ fn mailbox_push_batch(
   mb : WorkerMailbox,
   fds_batch : Array[ImmArray[Int]],
   msgs_batch : Array[String],
+  peer_batch : Array[String],
 ) -> Unit {
   let n = msgs_batch.length()
-  if n == 0 {
+  let pn = peer_batch.length()
+  if n == 0 && pn == 0 {
     return
   }
   let need_wake = mb.pending.with_lock(fn(mc : MailboxCore) -> Bool {
-    let was_empty = mc.msgs.length() == 0 && mc.accept_fds.length() == 0
+    let was_empty = mc.msgs.length() == 0 && mc.peer_fwds.length() == 0 && mc.accept_fds.length() == 0
     let mut i = 0
     while i < n {
       mc.fds_list.push(fds_batch[i])
       mc.msgs.push(msgs_batch[i])
       i = i + 1
     }
+    let mut pi = 0
+    while pi < pn {
+      mc.peer_fwds.push(peer_batch[pi])
+      pi = pi + 1
+    }
     was_empty
   })
   fds_batch.clear()
   msgs_batch.clear()
+  peer_batch.clear()
   if need_wake {
     let _ = net::waker_wake(w, mb.waker)
   }
@@ -161,12 +170,13 @@ fn flush_out_boxes(
   wid : Int,
   out_fds : Array[Array[ImmArray[Int]]],
   out_msgs : Array[Array[String]],
+  out_peer : Array[Array[String]],
 ) -> Unit {
   let mut tw = 0
   let nw = out_msgs.length()
   while tw < nw {
-    if tw != wid && out_msgs[tw].length() > 0 {
-      mailbox_push_batch(w, st.mailboxes[tw], out_fds[tw], out_msgs[tw])
+    if tw != wid && (out_msgs[tw].length() > 0 || out_peer[tw].length() > 0) {
+      mailbox_push_batch(w, st.mailboxes[tw], out_fds[tw], out_msgs[tw], out_peer[tw])
     }
     tw = tw + 1
   }
@@ -220,6 +230,18 @@ fn pconn_update_write(w : World, p : net::Poller, c : PConn, r : Int) -> Bool {
   true
 }
 
+fn pconn_update_write_peer(w : World, p : net::Poller, c : PConn, r : Int) -> Bool {
+  if r < 0 {
+    return false
+  }
+  let want_w = r == 0
+  if want_w != c.writing {
+    c.writing = want_w
+    let _ = net::poller_mod(w, p, c.fd, net::interest(false, want_w))
+  }
+  true
+}
+
 fn pconn_flush_wq(w : World, p : net::Poller, c : PConn) -> Bool {
   pconn_update_write(w, p, c, net::wq_flush(w, c.fd, c.out))
 }
@@ -230,6 +252,31 @@ fn pconn_flush_batch(w : World, p : net::Poller, c : PConn) -> Bool {
   let r = net::wq_send_sb(w, c.fd, c.out, c.out_buf)
   c.out_buf.reset()
   pconn_update_write(w, p, c, r)
+}
+
+fn pconn_flush_peer_batch(w : World, p : net::Poller, c : PConn) -> Bool {
+  c.out_msgs = 0
+  c.dirty = false
+  let r = net::wq_send_sb(w, c.fd, c.out, c.out_buf)
+  c.out_buf.reset()
+  pconn_update_write_peer(w, p, c, r)
+}
+
+fn pconn_queue_peer(
+  w : World,
+  p : net::Poller,
+  c : PConn,
+  msg : String,
+  dirty_fds : Array[Int],
+) -> Unit {
+  c.out_buf.write_string(msg)
+  c.out_msgs = c.out_msgs + 1
+  if c.out_msgs >= 64 {
+    let _ = pconn_flush_peer_batch(w, p, c)
+  } else if !c.dirty {
+    c.dirty = true
+    dirty_fds.push(c.fd)
+  }
 }
 
 fn pconn_queue_msg(
@@ -254,6 +301,8 @@ fn flush_dirty(
   p : net::Poller,
   conns : Array[Option[PConn]],
   dirty_fds : Array[Int],
+  p1_fd : Int,
+  p2_fd : Int,
 ) -> Unit {
   let mut i = 0
   let n = dirty_fds.length()
@@ -262,7 +311,11 @@ fn flush_dirty(
     match pconn_slot(conns, fd) {
       Some(c) => {
         if c.dirty {
-          let _ = pconn_flush_batch(w, p, c)
+          if fd == p1_fd || fd == p2_fd {
+            let _ = pconn_flush_peer_batch(w, p, c)
+          } else {
+            let _ = pconn_flush_batch(w, p, c)
+          }
         }
       }
       None => ()
@@ -320,10 +373,12 @@ fn connect_retry(w : World, port : Int) -> Int {
   -1
 }
 
-// ---------------- Multi-Worker Broker Event Loop (Round-Robin Accept) ----------------
+// ---------------- Multi-Worker Broker Event Loop (1 Link/Peer + Round-Robin Accept) ----------------
 // Worker 0 accepts connections and dispatches them round-robin across the `workers`
-// OS threads; each worker owns its own epoll loop, subscriber connections, and direct
-// non-blocking peer links to peer1 & peer2 (aligned pool=workers, batch cap=64).
+// OS threads (matching Go's single-listener scheduler distribution). Outbound peer
+// forwarding uses strictly 1 TCP link per peer (Worker 0 owns peer1, Worker 1 owns peer2,
+// batch cap = 64, identical topology & per-broker total order to Go & Elixir) with
+// write-only epoll registration and batched WorkerMailbox delivery (zero Channel futexes).
 
 fn broker_worker(
   w : World,
@@ -371,85 +426,99 @@ fn broker_worker(
   }
   let _ = listen_ch.send(1)
 
-  // Wait until all local listeners are bound, then connect to both peer brokers
   let _ = peer_go_ch.recv()
-  let p1_fd = connect_retry(w, peer1_port)
-  let p2_fd = connect_retry(w, peer2_port)
-  if p1_fd < 0 || p2_fd < 0 {
-    if p1_fd >= 0 { tcp_close(w, p1_fd) }
-    if p2_fd >= 0 { tcp_close(w, p2_fd) }
-    net::poller_close(w, poller)
-    let _ = ready_ch.send(-1)
-    return
-  }
-  let _ = tcp_set_nonblock(w, p1_fd, true)
-  let _ = tcp_set_nonblock(w, p2_fd, true)
-  let _ = net::poller_add(w, poller, p1_fd, net::EV_READ)
-  let _ = net::poller_add(w, poller, p2_fd, net::EV_READ)
-
+  let nw = st.workers
+  let p1_owner = 0
+  let p2_owner = if nw > 1 { 1 } else { 0 }
   let conns : Array[Option[PConn]] = []
-  let p1_conn = PConn::{
-    fd: p1_fd,
-    inbuf: StringBuilder::with_capacity(64),
-    out_buf: StringBuilder::with_capacity(8192),
-    out_msgs: 0,
-    dirty: false,
-    out: net::write_queue_new(),
-    writing: false,
-    is_mesh: false,
+  let mut own_p1_fd = -1
+  let mut own_p2_fd = -1
+  let mut own_peer_fd = -1
+  if wid == p1_owner {
+    let fd1 = connect_retry(w, peer1_port)
+    if fd1 < 0 {
+      net::poller_close(w, poller)
+      let _ = ready_ch.send(-1)
+      return
+    }
+    let _ = tcp_set_nonblock(w, fd1, true)
+    let _ = net::poller_add(w, poller, fd1, net::interest(false, false))
+    own_p1_fd = fd1
+    own_peer_fd = fd1
+    pconn_set(
+      conns,
+      fd1,
+      Some(PConn::{
+        fd: fd1,
+        inbuf: StringBuilder::with_capacity(64),
+        out_buf: StringBuilder::with_capacity(8192),
+        out_msgs: 0,
+        dirty: false,
+        out: net::write_queue_new(),
+        writing: false,
+        is_mesh: false,
+      }),
+    )
   }
-  let p2_conn = PConn::{
-    fd: p2_fd,
-    inbuf: StringBuilder::with_capacity(64),
-    out_buf: StringBuilder::with_capacity(8192),
-    out_msgs: 0,
-    dirty: false,
-    out: net::write_queue_new(),
-    writing: false,
-    is_mesh: false,
+  if wid == p2_owner {
+    let fd2 = connect_retry(w, peer2_port)
+    if fd2 < 0 {
+      net::poller_close(w, poller)
+      let _ = ready_ch.send(-1)
+      return
+    }
+    let _ = tcp_set_nonblock(w, fd2, true)
+    let _ = net::poller_add(w, poller, fd2, net::interest(false, false))
+    own_p2_fd = fd2
+    if own_peer_fd < 0 {
+      own_peer_fd = fd2
+    }
+    pconn_set(
+      conns,
+      fd2,
+      Some(PConn::{
+        fd: fd2,
+        inbuf: StringBuilder::with_capacity(64),
+        out_buf: StringBuilder::with_capacity(8192),
+        out_msgs: 0,
+        dirty: false,
+        out: net::write_queue_new(),
+        writing: false,
+        is_mesh: false,
+      }),
+    )
   }
-  pconn_set(conns, p1_fd, Some(p1_conn))
-  pconn_set(conns, p2_fd, Some(p2_conn))
-
   let _ = ready_ch.send(1)
 
   let dirty_fds : Array[Int] = []
-  let nw = st.workers
   let out_fds : Array[Array[ImmArray[Int]]] = []
   let out_msgs : Array[Array[String]] = []
+  let out_peer : Array[Array[String]] = []
   let mut ow = 0
   while ow < nw {
     out_fds.push(Array::with_capacity(64))
     out_msgs.push(Array::with_capacity(64))
+    out_peer.push(Array::with_capacity(64))
     ow = ow + 1
   }
   let recv_fds : Array[ImmArray[Int]] = Array::with_capacity(128)
   let recv_msgs : Array[String] = Array::with_capacity(128)
+  let recv_pfwds : Array[String] = Array::with_capacity(128)
   let recv_afds : Array[Int] = Array::with_capacity(64)
   let recv_amesh : Array[Bool] = Array::with_capacity(64)
   let msg_sb = StringBuilder::with_capacity(512)
-  let pub_out = StringBuilder::with_capacity(512)
+  let fwd_sb = StringBuilder::with_capacity(512)
+  let pub_out = StringBuilder::with_capacity(128)
   let local_topics : Map[String, TopicTargets] = Map::new()
   let mut cached_gen = -1
   let wake_fd = net::waker_fd(mb.waker)
   let mut rr_client = 0
   let mut rr_mesh = 0
-  let mut drain_rounds = 0
 
   while st.stop.load() == 0 {
-    let timeout = if dirty_fds.length() > 0 { 0 } else { 50 }
-    let n = net::poller_wait(w, poller, timeout)
+    let n = net::poller_wait(w, poller, 50)
     if n <= 0 {
-      if dirty_fds.length() > 0 {
-        flush_dirty(w, poller, conns, dirty_fds)
-        drain_rounds = 0
-      }
       continue
-    }
-    let cur_gen = st.sub_gen.load()
-    if cur_gen != cached_gen {
-      local_topics.clear()
-      cached_gen = cur_gen
     }
     let mut i = 0
     while i < n {
@@ -459,6 +528,7 @@ fn broker_worker(
         let _ = net::waker_drain(w, mb.waker)
         recv_fds.clear()
         recv_msgs.clear()
+        recv_pfwds.clear()
         recv_afds.clear()
         recv_amesh.clear()
         mb.pending.with_lock(fn(mc : MailboxCore) -> Unit {
@@ -471,6 +541,13 @@ fn broker_worker(
           }
           mc.fds_list.clear()
           mc.msgs.clear()
+          let pn = mc.peer_fwds.length()
+          let mut pi = 0
+          while pi < pn {
+            recv_pfwds.push(mc.peer_fwds[pi])
+            pi = pi + 1
+          }
+          mc.peer_fwds.clear()
           let an = mc.accept_fds.length()
           let mut ai = 0
           while ai < an {
@@ -519,6 +596,19 @@ fn broker_worker(
           }
           bi = bi + 1
         }
+        if own_peer_fd >= 0 && recv_pfwds.length() > 0 {
+          match pconn_slot(conns, own_peer_fd) {
+            Some(pc) => {
+              let pn = recv_pfwds.length()
+              let mut pi = 0
+              while pi < pn {
+                pconn_queue_peer(w, poller, pc, recv_pfwds[pi], dirty_fds)
+                pi = pi + 1
+              }
+            }
+            None => ()
+          }
+        }
       } else if wid == 0 && (fd == mlfd || fd == clfd) {
         let is_m = fd == mlfd
         while true {
@@ -555,10 +645,14 @@ fn broker_worker(
             mailbox_push_accept(w, st.mailboxes[target], cfd, is_m)
           }
         }
-      } else if fd == p1_fd || fd == p2_fd {
-        let pc = if fd == p1_fd { p1_conn } else { p2_conn }
-        if net::has_event(ev, net::EV_WRITE) {
-          let _ = pconn_flush_wq(w, poller, pc)
+      } else if fd == own_p1_fd || fd == own_p2_fd {
+        match pconn_slot(conns, fd) {
+          Some(pc) => {
+            if net::has_event(ev, net::EV_WRITE) {
+              let _ = pconn_update_write_peer(w, poller, pc, net::wq_flush(w, pc.fd, pc.out))
+            }
+          }
+          None => ()
         }
       } else {
         match pconn_slot(conns, fd) {
@@ -573,6 +667,9 @@ fn broker_worker(
               while true {
                 let rn = tcp_read_nb(w, fd, c.inbuf, 16384)
                 if rn > 0 {
+                  if rn < 16384 {
+                    break
+                  }
                   continue
                 } else if net::is_again(rn) {
                   break
@@ -585,7 +682,6 @@ fn broker_worker(
                 let raw = c.inbuf.to_string()
                 let raw_len = raw.length()
                 let mut pos = 0
-                pub_out.reset()
                 while pos < raw_len {
                   let rem = raw.view(pos, raw_len)
                   let rel_nl = rem.index_of_byte(b'\n')
@@ -603,6 +699,11 @@ fn broker_worker(
                       let rv = raw.view(rest_lo, line_end)
                       let sp = rv.index_of_byte(b' ')
                       if sp > 0 {
+                        let cur_gen = st.sub_gen.load()
+                        if cur_gen != cached_gen {
+                          local_topics.clear()
+                          cached_gen = cur_gen
+                        }
                         let topic = raw.slice(rest_lo, rest_lo + sp)
                         let targets = match local_topics.get(topic) {
                           Some(t) => t
@@ -628,6 +729,11 @@ fn broker_worker(
                       let rv2 = raw.view(after1, line_end)
                       let sp2 = rv2.index_of_byte(b' ')
                       if sp2 > 0 {
+                        let cur_gen = st.sub_gen.load()
+                        if cur_gen != cached_gen {
+                          local_topics.clear()
+                          cached_gen = cur_gen
+                        }
                         let topic = raw.slice(rest_lo, rest_lo + sp1)
                         let targets = match local_topics.get(topic) {
                           Some(t) => t
@@ -642,30 +748,36 @@ fn broker_worker(
                         msg_sb.write_substring(raw, rest_lo, line_end)
                         msg_sb.write_byte(b'\n')
                         deliver_local(w, poller, wid, targets, conns, dirty_fds, out_fds, out_msgs, msg_sb.to_string())
-                        // Queue FWD directly to this worker's own peer1 & peer2 non-blocking links (batch cap=64)
-                        p1_conn.out_buf.write_string("FWD ")
-                        p1_conn.out_buf.write_substring(raw, rest_lo, line_end)
-                        p1_conn.out_buf.write_byte(b'\n')
-                        p1_conn.out_msgs = p1_conn.out_msgs + 1
-                        if p1_conn.out_msgs >= 64 {
-                          let _ = pconn_flush_batch(w, poller, p1_conn)
-                        } else if !p1_conn.dirty {
-                          p1_conn.dirty = true
-                          dirty_fds.push(p1_fd)
+                        fwd_sb.reset()
+                        fwd_sb.write_string("FWD ")
+                        fwd_sb.write_substring(raw, rest_lo, line_end)
+                        fwd_sb.write_byte(b'\n')
+                        let fwd_line = fwd_sb.to_string()
+                        if own_p1_fd >= 0 {
+                          match pconn_slot(conns, own_p1_fd) {
+                            Some(pc) => pconn_queue_peer(w, poller, pc, fwd_line, dirty_fds)
+                            None => ()
+                          }
+                        } else {
+                          out_peer[p1_owner].push(fwd_line)
                         }
-                        p2_conn.out_buf.write_string("FWD ")
-                        p2_conn.out_buf.write_substring(raw, rest_lo, line_end)
-                        p2_conn.out_buf.write_byte(b'\n')
-                        p2_conn.out_msgs = p2_conn.out_msgs + 1
-                        if p2_conn.out_msgs >= 64 {
-                          let _ = pconn_flush_batch(w, poller, p2_conn)
-                        } else if !p2_conn.dirty {
-                          p2_conn.dirty = true
-                          dirty_fds.push(p2_fd)
+                        if own_p2_fd >= 0 {
+                          match pconn_slot(conns, own_p2_fd) {
+                            Some(pc) => pconn_queue_peer(w, poller, pc, fwd_line, dirty_fds)
+                            None => ()
+                          }
+                        } else {
+                          out_peer[p2_owner].push(fwd_line)
                         }
+                        pub_out.reset()
                         pub_out.write_string("PUBOK ")
                         pub_out.write_substring(raw, after1, after1 + sp2)
                         pub_out.write_byte(b'\n')
+                        let r = net::wq_send_sb(w, c.fd, c.out, pub_out)
+                        if !pconn_update_write(w, poller, c, r) {
+                          drop = true
+                          break
+                        }
                       }
                     }
                   } else if llen > 4 && lv.starts_with("SUB ") {
@@ -674,23 +786,22 @@ fn broker_worker(
                     topic_subscribe(st, topic, wid, fd)
                     local_topics.clear()
                     cached_gen = st.sub_gen.load()
+                    pub_out.reset()
                     pub_out.write_string("SUBOK ")
                     pub_out.write_string(topic)
                     pub_out.write_byte(b'\n')
+                    let r = net::wq_send_sb(w, c.fd, c.out, pub_out)
+                    if !pconn_update_write(w, poller, c, r) {
+                      drop = true
+                      break
+                    }
                   } else if lv.eq_str("QUIT") {
+                    pub_out.reset()
                     pub_out.write_string("BYE\n")
                     let _ = pconn_update_write(w, poller, c, net::wq_send_sb(w, c.fd, c.out, pub_out))
-                    pub_out.reset()
                     st.stop.store(1)
                     wake_all_workers(w, st)
                     break
-                  }
-                }
-                if pub_out.length() > 0 {
-                  let r = net::wq_send_sb(w, c.fd, c.out, pub_out)
-                  pub_out.reset()
-                  if !pconn_update_write(w, poller, c, r) {
-                    drop = true
                   }
                 }
                 c.inbuf.reset()
@@ -710,13 +821,9 @@ fn broker_worker(
       }
       i = i + 1
     }
-    flush_out_boxes(w, st, wid, out_fds, out_msgs)
+    flush_out_boxes(w, st, wid, out_fds, out_msgs, out_peer)
     if dirty_fds.length() > 0 {
-      drain_rounds = drain_rounds + 1
-      if drain_rounds >= 8 {
-        flush_dirty(w, poller, conns, dirty_fds)
-        drain_rounds = 0
-      }
+      flush_dirty(w, poller, conns, dirty_fds, own_p1_fd, own_p2_fd)
     }
   }
 
@@ -775,6 +882,7 @@ pub fn main(world : World) -> Int {
     let mc = MailboxCore::{
       fds_list: Array::with_capacity(64),
       msgs: Array::with_capacity(64),
+      peer_fwds: Array::with_capacity(64),
       accept_fds: Array::with_capacity(64),
       accept_mesh: Array::with_capacity(64),
     }
