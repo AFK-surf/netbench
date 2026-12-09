@@ -77,23 +77,33 @@ fn compute_work(seed : Int64, iters : Int64) -> Int64 {
   h
 }
 
-fn hex_nibble(v : Int) -> Char {
-  if v < 10 {
-    (48 + v).unsafe_to_char()
-  } else {
-    (87 + v).unsafe_to_char()
+fn fnv1a32_range(h0 : Int64, s : String, lo : Int, hi : Int) -> Int64 {
+  let mut h = h0
+  let mut i = lo
+  while i < hi {
+    let b = s.code_unit_at(i).to_int64()
+    h = ((h ^ b) * 16777619L) & 0xFFFFFFFFL
+    i = i + 1
   }
+  h
 }
 
-fn hex8(v : Int64) -> String {
-  let sb = StringBuilder::with_capacity(10)
+fn write_hex8(sb : StringBuilder, v : Int64) -> Unit {
   let mut shift = 28
   while shift >= 0 {
     let nib = ((v >> shift.to_int64()) & 15L).to_int()
-    sb.write_char(hex_nibble(nib))
+    let ch = if nib < 10 { 48 + nib } else { 87 + nib }
+    sb.write_byte(ch.to_byte())
     shift = shift - 4
   }
-  sb.to_string()
+}
+
+fn gconn_send_sb(w : World, p : net::Poller, c : GConn, sb : StringBuilder) -> Bool {
+  gconn_update_write(w, p, c, net::wq_send_sb(w, c.fd, c.out, sb))
+}
+
+fn gconn_send_str(w : World, p : net::Poller, c : GConn, s : String) -> Bool {
+  gconn_update_write(w, p, c, net::wq_send(w, c.fd, c.out, s))
 }
 
 struct GConn {
@@ -118,8 +128,7 @@ fn gconn_set(conns : Array[Option[GConn]], fd : Int, v : Option[GConn]) -> Unit 
   conns[fd] = v
 }
 
-fn gconn_flush(w : World, p : net::Poller, c : GConn) -> Bool {
-  let r = net::wq_flush(w, c.fd, c.out)
+fn gconn_update_write(w : World, p : net::Poller, c : GConn, r : Int) -> Bool {
   if r < 0 {
     return false
   }
@@ -129,6 +138,10 @@ fn gconn_flush(w : World, p : net::Poller, c : GConn) -> Bool {
     let _ = net::poller_mod(w, p, c.fd, net::interest(true, want_w))
   }
   true
+}
+
+fn gconn_flush(w : World, p : net::Poller, c : GConn) -> Bool {
+  gconn_update_write(w, p, c, net::wq_flush(w, c.fd, c.out))
 }
 
 // ---------------- Auth Service (32 Mutex buckets, aligned with Go) ----------------
@@ -181,6 +194,7 @@ fn auth_worker(w : World, st : AuthStore, port : Int, ready_ch : Channel[Int]) -
   let _ = ready_ch.send(1)
 
   let conns : Array[Option[GConn]] = []
+  let resp = StringBuilder::with_capacity(256)
   while st.stop.load() == 0 {
     let n = net::poller_wait(w, poller, 50)
     if n <= 0 {
@@ -211,49 +225,59 @@ fn auth_worker(w : World, st : AuthStore, port : Int, ready_ch : Channel[Int]) -
               }
               if c.inbuf.length() > 0 {
                 let raw = c.inbuf.to_string()
-                let resp = StringBuilder()
+                let raw_len = raw.length()
                 let mut pos = 0
-                while true {
-                  let nl = find_char(raw, pos, 10)
-                  if nl < 0 { break }
-                  let line = trim_cr(raw.slice(pos, nl))
+                while pos < raw_len {
+                  let rel_nl = raw.view(pos, raw_len).index_of_byte(b'\n')
+                  if rel_nl < 0 { break }
+                  let nl = pos + rel_nl
+                  let line_end = if nl > pos && raw.code_unit_at(nl - 1) == 13 { nl - 1 } else { nl }
+                  let line_lo = pos
+                  let lv = raw.view(line_lo, line_end)
+                  let llen = line_end - line_lo
                   pos = nl + 1
                   resp.reset()
-                  if line.starts_with("AUTH ") {
-                    let s1 = find_char(line, 5, 32)
-                    let s2 = find_char(line, s1 + 1, 32)
-                    if s1 > 0 && s2 > 0 {
-                      let rid = line.slice(5, s1)
-                      let user = line.slice(s1 + 1, s2)
-                      let tok = line.slice(s2 + 1, line.length())
-                      let cnt = auth_inc(st, user)
-                      let sig = fnv1a32(user + ":" + tok + ":secret")
-                      resp.write_string("AOK ")
-                      resp.write_string(rid)
-                      resp.write_string(" ")
-                      resp.write_string(cnt.to_string())
-                      resp.write_string(" ")
-                      resp.write_string(hex8(sig))
-                      resp.write_string("\n")
+                  if llen > 5 && lv.starts_with("AUTH ") {
+                    let a0 = line_lo + 5
+                    let r1 = raw.view(a0, line_end).index_of_byte(b' ')
+                    if r1 > 0 {
+                      let s1 = a0 + r1
+                      let a1 = s1 + 1
+                      let r2 = raw.view(a1, line_end).index_of_byte(b' ')
+                      if r2 > 0 {
+                        let s2 = a1 + r2
+                        let user = raw.slice(a1, s2)
+                        let cnt = auth_inc(st, user)
+                        let mut sig : Int64 = 2166136261L
+                        sig = fnv1a32_range(sig, raw, a1, s2)
+                        sig = ((sig ^ 58L) * 16777619L) & 0xFFFFFFFFL
+                        sig = fnv1a32_range(sig, raw, s2 + 1, line_end)
+                        sig = fnv1a32_range(sig, ":secret", 0, 7)
+                        resp.write_string("AOK ")
+                        resp.write_substring(raw, a0, s1)
+                        resp.write_byte(b' ')
+                        resp.write_string(cnt.to_string())
+                        resp.write_byte(b' ')
+                        write_hex8(resp, sig)
+                        resp.write_byte(b'\n')
+                      }
                     }
-                  } else if line.starts_with("QUIT ") {
-                    let rid = line.slice(5, line.length())
+                  } else if llen > 5 && lv.starts_with("QUIT ") {
                     resp.write_string("BYE ")
-                    resp.write_string(rid)
-                    resp.write_string("\n")
+                    resp.write_substring(raw, line_lo + 5, line_end)
+                    resp.write_byte(b'\n')
                     st.stop.store(1)
                   }
                   if resp.length() > 0 {
-                    net::wq_push(c.out, resp.to_string())
-                    let _ = gconn_flush(w, poller, c)
+                    let _ = gconn_send_sb(w, poller, c, resp)
                   }
                   if st.stop.load() != 0 {
                     break
                   }
                 }
                 c.inbuf.reset()
-                if pos < raw.length() {
-                  c.inbuf.write_string(raw.slice(pos, raw.length()))
+                if pos < raw_len {
+                  c.inbuf.write_substring(raw, pos, raw_len)
                 }
               }
             }
@@ -296,20 +320,20 @@ fn run_auth(w : World, port : Int, workers : Int, ready : String) -> Int {
 // Blindly dispatches every WORK request (regardless of kind/iters) onto a shared
 // compute pool of `workers` OS threads so heavy compute does not block the TCP read loop.
 
-struct WorkJob {
+val struct WorkJob {
   fd : Int
   rid : String
   seed : Int64
   iters : Int64
 }
 
-struct WorkResp {
+val struct WorkResp {
   fd : Int
   msg : String
 }
 
 struct BackendReplyBox {
-  wake_write_fd : Int
+  waker : net::WakeHandle
   pending : Mutex[Array[WorkResp]]
 }
 
@@ -319,7 +343,7 @@ fn reply_box_push(w : World, box : BackendReplyBox, fd : Int, msg : String) -> U
     q.length() == 1
   })
   if need_wake {
-    let _ = poll_wakeup_signal(w, box.wake_write_fd)
+    let _ = net::waker_wake(w, box.waker)
   }
 }
 
@@ -344,8 +368,6 @@ fn backend_io_loop(
   port : Int,
   workers : Int,
   ready : String,
-  pfd : Int,
-  wake_read_fd : Int,
   work_ch : Channel[WorkJob],
   rbox : BackendReplyBox,
 ) -> Unit {
@@ -354,12 +376,21 @@ fn backend_io_loop(
     return
   }
   let _ = tcp_set_nonblock(w, lfd, true)
-  let poller = net::Poller::{ pfd: pfd, fds: [], events: [] }
+  let poller = match net::poller_new(w) {
+    Ok(p) => p
+    Err(_) => {
+      tcp_close(w, lfd)
+      return
+    }
+  }
+  let _ = net::poller_attach_waker(w, poller, rbox.waker)
   let _ = net::poller_add(w, poller, lfd, net::EV_READ)
   write_ready(w, ready)
 
   let conns : Array[Option[GConn]] = []
+  let resps : Array[WorkResp] = Array::with_capacity(64)
   let mut running = true
+  let wake_read_fd = net::waker_fd(rbox.waker)
 
   while running {
     let n = net::poller_wait(w, poller, 50)
@@ -369,24 +400,22 @@ fn backend_io_loop(
       let fd = poller.fds[i]
       let ev = poller.events[i]
       if fd == wake_read_fd {
-        let _ = poll_wakeup_drain(w, wake_read_fd)
-        let resps = rbox.pending.with_lock(fn(q : Array[WorkResp]) -> ImmArray[WorkResp] {
-          let tmp : Array[WorkResp] = []
+        let _ = net::waker_drain(w, rbox.waker)
+        resps.clear()
+        rbox.pending.with_lock(fn(q : Array[WorkResp]) -> Unit {
           let mut qi = 0
           while qi < q.length() {
-            tmp.push(q[qi])
+            resps.push(q[qi])
             qi = qi + 1
           }
           q.clear()
-          ImmArray::from_array(tmp)
         })
         let mut ri = 0
         while ri < resps.length() {
           let r = resps[ri]
           match gconn_slot(conns, r.fd) {
             Some(c) => {
-              net::wq_push(c.out, r.msg)
-              let _ = gconn_flush(w, poller, c)
+              let _ = gconn_send_str(w, poller, c, r.msg)
             }
             None => ()
           }
@@ -474,23 +503,19 @@ fn backend_io_loop(
   }
   let _ = net::poller_del(w, poller, lfd)
   tcp_close(w, lfd)
+  net::waker_close(w, poller, rbox.waker)
+  net::poller_close(w, poller)
 }
 
 fn run_backend(w : World, port : Int, workers : Int, ready : String) -> Int {
   let nw = if workers < 1 { 1 } else { workers }
-  let pfd = poll_create(w)
-  if pfd < 0 { return 1 }
-  let packed = poll_wakeup_open(w)
-  if packed < 0L {
-    poll_close(w, pfd)
-    return 1
+  let waker = match net::waker_new(w) {
+    Ok(h) => h
+    Err(_) => return 1
   }
-  let wake_rfd = ((packed >> 32L) & 0x7FFFFFFFL).to_int()
-  let wake_wfd = (packed & 0x7FFFFFFFL).to_int()
-  let _ = poll_ctl(w, pfd, net::POLL_ADD, wake_rfd, net::EV_READ)
 
   let work_ch : Channel[WorkJob] = Channel::new(4096)
-  let rbox = BackendReplyBox::{ wake_write_fd: wake_wfd, pending: Mutex::new([]) }
+  let rbox = BackendReplyBox::{ waker: waker, pending: Mutex::new([]) }
 
   scope(w, fn(s : Scope) -> Unit {
     let mut i = 0
@@ -498,12 +523,9 @@ fn run_backend(w : World, port : Int, workers : Int, ready : String) -> Int {
       spawn(s, fn() -> Unit { backend_compute_worker(w, work_ch, rbox) })
       i = i + 1
     }
-    backend_io_loop(w, port, nw, ready, pfd, wake_rfd, work_ch, rbox)
+    backend_io_loop(w, port, nw, ready, work_ch, rbox)
   })
 
-  let _ = poll_ctl(w, pfd, net::POLL_DEL, wake_rfd, 0)
-  poll_wakeup_close(w, wake_rfd, wake_wfd)
-  poll_close(w, pfd)
   0
 }
 
@@ -608,6 +630,8 @@ fn gw_worker(
   let conns : Array[Option[GConn]] = []
   let pending : Map[Int, GwPending] = Map::new()
   let mut next_rid = 1
+  let tx_sb = StringBuilder::with_capacity(512)
+  let j_sb = StringBuilder::with_capacity(256)
 
   while stop.load() == 0 {
     let n = net::poller_wait(w, poller, 50)
@@ -663,11 +687,21 @@ fn gw_worker(
                     if pop.remaining == 0 {
                       match gconn_slot(conns, pop.client_fd) {
                         Some(cc) => {
-                          let jbody = "{\"ok\":true,\"count\":" + pop.cnt + ",\"sig\":\"" + pop.sig + "\",\"digest\":" + pop.digest + "}"
-                          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
-                            jbody.length().to_string() + "\r\nConnection: keep-alive\r\n\r\n" + jbody
-                          net::wq_push(cc.out, resp)
-                          let _ = gconn_flush(w, poller, cc)
+                          j_sb.reset()
+                          j_sb.write_string("{\"ok\":true,\"count\":")
+                          j_sb.write_string(pop.cnt)
+                          j_sb.write_string(",\"sig\":\"")
+                          j_sb.write_string(pop.sig)
+                          j_sb.write_string("\",\"digest\":")
+                          j_sb.write_string(pop.digest)
+                          j_sb.write_byte(b'}')
+                          let jlen = j_sb.length()
+                          tx_sb.reset()
+                          tx_sb.write_string("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ")
+                          tx_sb.write_string(jlen.to_string())
+                          tx_sb.write_string("\r\nConnection: keep-alive\r\n\r\n")
+                          tx_sb.write_string(j_sb.to_string())
+                          let _ = gconn_send_sb(w, poller, cc, tx_sb)
                         }
                         None => ()
                       }
@@ -756,9 +790,27 @@ fn gw_worker(
                         next_rid = next_rid + 2
                         pending.set(ra, pop)
                         pending.set(rw, pop)
-                        link_send(w, poller, c_auth, "AUTH " + ra.to_string() + " " + user + " " + token + "\n")
+                        tx_sb.reset()
+                        tx_sb.write_string("AUTH ")
+                        tx_sb.write_string(ra.to_string())
+                        tx_sb.write_byte(b' ')
+                        tx_sb.write_string(user)
+                        tx_sb.write_byte(b' ')
+                        tx_sb.write_string(token)
+                        tx_sb.write_byte(b'\n')
+                        let _ = gconn_send_sb(w, poller, c_auth, tx_sb)
                         let bc = if (seed & 1L) == 0L { c_b0 } else { c_b1 }
-                        link_send(w, poller, bc, "WORK " + rw.to_string() + " " + kind + " " + seed.to_string() + " " + iters.to_string() + "\n")
+                        tx_sb.reset()
+                        tx_sb.write_string("WORK ")
+                        tx_sb.write_string(rw.to_string())
+                        tx_sb.write_byte(b' ')
+                        tx_sb.write_string(kind)
+                        tx_sb.write_byte(b' ')
+                        tx_sb.write_string(seed.to_string())
+                        tx_sb.write_byte(b' ')
+                        tx_sb.write_string(iters.to_string())
+                        tx_sb.write_byte(b'\n')
+                        let _ = gconn_send_sb(w, poller, bc, tx_sb)
                       }
                       Err(_) => {
                         net::wq_push(cc.out, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n")
