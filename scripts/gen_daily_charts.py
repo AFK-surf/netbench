@@ -91,11 +91,13 @@ def parse_host_log(path: Path):
             m = re.search(r"GATE \[[^\]]+\] cpu_busy=(\d+)%", line)
             if m:
                 busies.append(int(m.group(1)))
-            if line.startswith("node_version="):
-                node_v = line.split("=", 1)[1].strip()
-            elif line.startswith("bun_version="):
-                bun_v = line.split("=", 1)[1].strip().split()[0]
-            elif line.startswith("OTP="):
+            mn = re.search(r"node_version=(\S+)", line)
+            if mn:
+                node_v = mn.group(1)
+            mb = re.search(r"bun_version=(\S+)", line)
+            if mb:
+                bun_v = mb.group(1)
+            if line.startswith("OTP="):
                 m2 = re.search(r"OTP=([^\s]+)", line)
                 if m2:
                     otp_v = m2.group(1)
@@ -464,6 +466,9 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
     pill_bg = "#FEF2F2" if has_reg else "#ECFDF5"
     pill_bd = "#FCA5A5" if has_reg else "#6EE7B7"
     pill_fg = "#991B1B" if has_reg else "#065F46"
+    if args.host_note:
+        pill_txt = "换机日：绝对值含硬件差异，看 vs Go 列"
+        pill_bg, pill_bd, pill_fg = "#FFFBEB", "#FCD34D", "#92400E"
 
     quiet_note = f"{args.host} {host_info['quiet_n']}/{host_info['total_n']} 轮静载（{host_info['bmin']}–{host_info['bmax']}% busy）"
 
@@ -519,6 +524,9 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
     <div class="frow" style="color:#64748B;">
       <span>说明：右列「vs Go」为同轮未改动 Go 1.24 锚点归一化比值及相对变化，用以区分宿主机底噪波动与真实代码演进。</span>
     </div>
+    {f'<div class="frow" style="color:#B45309;font-weight:700;"><span>注意：{args.host_note}</span></div>' if args.host_note else ''}
+    <div class="frow" style="display:none;">
+    </div>
   </div>
 </body></html>"""
     render(html, Path(args.out_delta), 1480, 910)
@@ -542,6 +550,7 @@ def main():
     ap.add_argument("--prev-over", required=True)
     ap.add_argument("--prev-over-hol", required=True)
     ap.add_argument("--host-log", required=True)
+    ap.add_argument("--host-note", default="", help="shown prominently on the delta chart, e.g. when the bench host changed")
     ap.add_argument("--out-overview", required=True)
     ap.add_argument("--out-delta", required=True)
     args = ap.parse_args()
