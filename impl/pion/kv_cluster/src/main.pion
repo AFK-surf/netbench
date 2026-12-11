@@ -28,7 +28,7 @@ fn fnv1a32(s : String) -> Int64 {
 }
 
 fn fnv1a64_56(s : String) -> Int64 {
-  let mut h : Int64 = 14695981039346656037L
+  let mut h : Int64 = -3750763034362895579L  // FNV-1a 64 offset basis 0xcbf29ce484222325 as Int64
   let mut i = 0
   let n = s.length()
   while i < n {

@@ -302,7 +302,7 @@ def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total
   <div class="hdr">
     <div>
       <h1>AFK-surf/netbench 每日全量实测（{args.date}）：六运行时双模式对比（{total_runs}/{total_runs} 轮 · {total_errs} 错误）</h1>
-      <div class="subtitle">OTP {host_info['otp_v']} BEAM · beamc {args.beamc_sha} · Go 1.24 · Pion {args.pion_sha} · Node {host_info['node_v']} · Bun {host_info['bun_v']} · 独占 {args.host}</div>
+      <div class="subtitle">OTP {host_info['otp_v']} BEAM · beamc {args.beamc_sha} · Go 1.24 · Pion {args.pion_sha} · Node {host_info['node_v']} · Bun {host_info['bun_v']} · 压测机 {args.host}</div>
     </div>
     <div class="hdr-r">
       <div class="pill">静载审计：{quiet_badge} · {total_runs} 轮 0 错误</div>
@@ -467,7 +467,7 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
     pill_bd = "#FCA5A5" if has_reg else "#6EE7B7"
     pill_fg = "#991B1B" if has_reg else "#065F46"
     if args.host_note:
-        pill_txt = "换机日：绝对值含硬件差异，看 vs Go 列"
+        pill_txt = args.host_pill
         pill_bg, pill_bd, pill_fg = "#FFFBEB", "#FCD34D", "#92400E"
 
     quiet_note = f"{args.host} {host_info['quiet_n']}/{host_info['total_n']} 轮静载（{host_info['bmin']}–{host_info['bmax']}% busy）"
@@ -551,6 +551,7 @@ def main():
     ap.add_argument("--prev-over-hol", required=True)
     ap.add_argument("--host-log", required=True)
     ap.add_argument("--host-note", default="", help="shown prominently on the delta chart, e.g. when the bench host changed")
+    ap.add_argument("--host-pill", default="换机日：绝对值含硬件差异，看 vs Go 列", help="badge text shown when --host-note is set")
     ap.add_argument("--out-overview", required=True)
     ap.add_argument("--out-delta", required=True)
     args = ap.parse_args()
