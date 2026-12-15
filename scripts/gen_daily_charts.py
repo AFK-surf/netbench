@@ -35,7 +35,14 @@ RT_COLOR = {
 }
 
 
-def load_med(path: Path):
+# Bimodal cells (normal regime only): on Colab G4 the Raft cell lands in a slow (~230k) or fast (>=290k) mode
+# run by run, for Go as much as for beamc (2026-12-15 A/B: 3ef55995 vs 5a8c93c5 both 12/40 fast). A 3-round
+# median then flips with the draw, so these cells report the slow-mode median (all rounds if none is slow)
+# plus the fast share, never the plain median.
+BIMODAL = {"raft_log": ("ops_per_s", 290000.0)}
+
+
+def load_med(path: Path, bimodal: bool = False):
     by = defaultdict(list)
     errors = 0
     count = 0
@@ -55,6 +62,12 @@ def load_med(path: Path):
             agg[kk] = statistics.median(vals)
             agg[kk + "_min"] = min(vals)
             agg[kk + "_max"] = max(vals)
+        if bimodal and k[0] in BIMODAL:
+            tk, th = BIMODAL[k[0]]
+            vals = [r[tk] for r in rows if tk in r]
+            slow = [v for v in vals if v < th]
+            agg[tk] = statistics.median(slow or vals)
+            agg["fast_n"], agg["n"] = len(vals) - len(slow), len(vals)
         med[k] = agg
     return med, count, errors
 
@@ -430,7 +443,7 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
                       <div class="dbar" style="left:{left:.1f}%;width:{max(1.2, bar_w):.1f}%;background:{bcol}"></div>
                     </div>
                     <div class="dpct" style="color:{tcol}">{pct:+.1f}%</div>
-                    <div class="dval">{fmt_k(pv)}→<b>{fmt_k(cv)}</b> <span class="m" style="color:{p99_delta_col}">({fmt_ms(pp)}→{fmt_ms(cp)})</span></div>
+                    <div class="dval">{fmt_k(pv)}→<b>{fmt_k(cv)}</b> <span class="m" style="color:{p99_delta_col}">({fmt_ms(pp)}→{fmt_ms(cp)})</span>{f' <span class="m">慢档·快档 {cds[rt]["fast_n"]}/{cds[rt]["n"]}</span>' if "fast_n" in cds[rt] else ''}</div>
                     {go_badge}
                   </div>
                 """)
@@ -556,12 +569,12 @@ def main():
     ap.add_argument("--out-delta", required=True)
     args = ap.parse_args()
 
-    cur_a, ca_n, ca_e = load_med(Path(args.cur_norm))
+    cur_a, ca_n, ca_e = load_med(Path(args.cur_norm), bimodal=True)
     hol_a, ha_n, ha_e = load_hol_med(Path(args.cur_norm_hol))
     cur_b, cb_n, cb_e = load_med(Path(args.cur_over))
     hol_b, hb_n, hb_e = load_hol_med(Path(args.cur_over_hol))
 
-    prev_a, _, _ = load_med(Path(args.prev_norm))
+    prev_a, _, _ = load_med(Path(args.prev_norm), bimodal=True)
     phol_a, _, _ = load_hol_med(Path(args.prev_norm_hol))
     prev_b, _, _ = load_med(Path(args.prev_over))
     phol_b, _, _ = load_hol_med(Path(args.prev_over_hol))
