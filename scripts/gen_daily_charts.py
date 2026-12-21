@@ -38,7 +38,7 @@ RT_COLOR = {
 # Bimodal cells (normal regime only): on Colab G4 the Raft cell lands in a slow (~230k) or fast (>=290k) mode
 # run by run, for Go as much as for beamc (2026-12-15 A/B: 3ef55995 vs 5a8c93c5 both 12/40 fast). A 3-round
 # median then flips with the draw, so these cells report the slow-mode median (all rounds if none is slow)
-# plus the fast share, never the plain median.
+# plus the fast share, never the plain median. Colab G4 files only: other hosts never reach the fast mode.
 BIMODAL = {"raft_log": ("ops_per_s", 290000.0)}
 
 
@@ -62,7 +62,7 @@ def load_med(path: Path, bimodal: bool = False):
             agg[kk] = statistics.median(vals)
             agg[kk + "_min"] = min(vals)
             agg[kk + "_max"] = max(vals)
-        if bimodal and k[0] in BIMODAL:
+        if bimodal and "colabg4" in path.name and k[0] in BIMODAL:
             tk, th = BIMODAL[k[0]]
             vals = [r[tk] for r in rows if tk in r]
             slow = [v for v in vals if v < th]
@@ -137,7 +137,7 @@ def render(html: str, out_png: Path, w: int, h: int):
     try:
         subprocess.run(
             [
-                "chromium",
+                os.environ.get("CHROMIUM", "chromium"),
                 "--headless",
                 "--disable-gpu",
                 "--no-sandbox",
@@ -283,7 +283,7 @@ def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total
 <html><head><meta charset="utf-8"><style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   body {{
-    font-family: "Noto Sans CJK SC", "Noto Sans", system-ui, sans-serif;
+    font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", system-ui, sans-serif;
     background: #F8FAFC; color: #0F172A; padding: 18px 24px; width: 1480px; height: 678px;
   }}
   .hdr {{ display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 11px; border-bottom: 2px solid #E2E8F0; padding-bottom: 8px; }}
@@ -489,7 +489,7 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
 <html><head><meta charset="utf-8"><style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   body {{
-    font-family: "Noto Sans CJK SC", "Noto Sans", system-ui, sans-serif;
+    font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", system-ui, sans-serif;
     background: #F8FAFC; color: #0F172A; padding: 18px 24px; width: 1480px; height: 910px;
   }}
   .hdr {{ display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 11px; border-bottom: 2px solid #E2E8F0; padding-bottom: 8px; }}
