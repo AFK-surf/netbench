@@ -879,14 +879,16 @@ pub fn main(world : World) -> Int {
         return 1
       }
     }
-    let mc = MailboxCore::{
-      fds_list: Array::with_capacity(64),
-      msgs: Array::with_capacity(64),
-      peer_fwds: Array::with_capacity(64),
-      accept_fds: Array::with_capacity(64),
-      accept_mesh: Array::with_capacity(64),
-    }
-    mbs.push(WorkerMailbox::{ waker: waker, pending: Mutex::new(mc) })
+    mbs.push(WorkerMailbox::{
+      waker: waker,
+      pending: Mutex::new(MailboxCore::{
+        fds_list: Array::with_capacity(64),
+        msgs: Array::with_capacity(64),
+        peer_fwds: Array::with_capacity(64),
+        accept_fds: Array::with_capacity(64),
+        accept_mesh: Array::with_capacity(64),
+      }),
+    })
     wi = wi + 1
   }
 

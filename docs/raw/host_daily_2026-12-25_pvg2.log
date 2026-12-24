@@ -1,0 +1,247 @@
+=== DAILY 2026-12-25 6-RUNTIME BENCHMARK START 2026-12-24T17:59:32Z ===
+station=station tag=pvg2 beamc_commit=172d3194bf392ba912a9b779ce79d0b56fa7def3 pion_commit=f3254ae55ea3828304e380c2cce261dec7a627b5
+node_version=v24.22.1 bun_version=1.4.5
+Linux station 6.12.122+deb13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.12.122-1 (2026-12-15) x86_64 GNU/Linux
+CPU(s):                                  16
+Model name:                              AMD Ryzen 7 PRO 8845HS w/ Radeon 780M Graphics
+=ESOCK WARNING MSG==== 24-Dec-2026::09:59:32.905462 ===
+[UNIX-ESSIO] Failed open sctp dynamic library: libsctp.so.1
+OTP=29 ERTS=17.1.1
+37928730232e3644abb1c10d68f8db0e9b16f8d31a42d5ff7213d32abd390744  impl/elixir/bin_aot/kv_cluster
+48fbdf1d04efc6d400dbc1a071a7e8befafaef460c7c58df5b8e623a1ba6fd94  impl/elixir/bin_aot/pubsub_mesh
+db60ec0eb26e30c60201ef4546792d355440d5031df74f884f27f85e65d2dd0a  impl/elixir/bin_aot/raft_log
+5d65fa212f80a51f3493f20cab0b5dd17751a12884a6d91e38ac8e4879443015  impl/elixir/bin_aot/gateway_mesh
+1910bf11de4e17fd224269f43aa0c2fa900d1180ce28a62f1f71638e3614c2c1  impl/pion/bin/kv_cluster
+0780b469605e3f4fd9f727a00341b6ff098a2228dbbcb9ceb44a8b2a679a4c03  impl/pion/bin/pubsub_mesh
+e44d810b24f21082fabc7decf85ab8d2e06fecd41df8b7b4e58721162659e4b1  impl/pion/bin/raft_log
+d8d541b7d2d3b0fab008aacaf74392c64a8232b8b72d862c774e262842d49f29  impl/pion/bin/gateway_mesh
+ea39af99e02777ae97b72ccef9816298e53c3bdbbf660fba02f0042bd6f4cb8c  impl/go/bin/kv_cluster
+d16e2416a1a826c9797d8b021b63c03ebfc38d2f5030d9a7c9841451ef5c734d  impl/go/bin/pubsub_mesh
+92ae7dbff4f6ef1d868cd8335ba77df9e4c0c01a90441cace2eb531f230e4c84  impl/go/bin/raft_log
+1525aa5ec7be3abf4275eca1574e458c90b1dc1aee9e997976a290ef2103845a  impl/go/bin/gateway_mesh
+0efdd01b81dd162f2b09fa03f343beb0daafb945db52c61f58ce007668e934c6  harness/bench_kv
+df493971ee4e900c18bfbabbb36f3697d28c9d9f2e9655056859c231635bcff7  harness/bench_pubsub
+7d4dae5c88598d3ee416b84175f5b9c4d396a40f82ed6242f5db59923b788c6e  harness/bench_raft
+1c8f58f6a2db4043ea7563ec184fc8cf8d422f4af922e0302c83709ff6c62fe0  harness/bench_gateway
+dc35775090aaaac3b3da7f7a9b2156b9f1e3a50bdb416c3d7503769f08d55c07  harness/cpu_burner
+ 09:59:33 up  8:19,  0 users,  load average: 26.64, 30.45, 28.63
+BUN_SMOKE_PASSED=5/5
+17:59:37Z Acquired /tmp/beamc-bench.lock
+18:00:21Z GATE [pre-start] cpu_busy=27% load1=21.88 waited=44s
+18:00:25Z GATE [normal/kv_cluster/r1] cpu_busy=26% load1=20.53 waited=4s
+18:00:25Z RUN regime=normal sc=kv_cluster r=1 rt=beam
+18:00:27Z RUN regime=normal sc=kv_cluster r=1 rt=beamc
+18:00:28Z RUN regime=normal sc=kv_cluster r=1 rt=go
+18:00:29Z RUN regime=normal sc=kv_cluster r=1 rt=pion
+18:00:30Z RUN regime=normal sc=kv_cluster r=1 rt=node
+18:00:34Z RUN regime=normal sc=kv_cluster r=1 rt=bun
+18:03:55Z GATE [normal/kv_cluster/r2] cpu_busy=22% load1=19.86 waited=198s
+18:03:55Z RUN regime=normal sc=kv_cluster r=2 rt=bun
+18:03:58Z RUN regime=normal sc=kv_cluster r=2 rt=node
+18:04:01Z RUN regime=normal sc=kv_cluster r=2 rt=pion
+18:04:02Z RUN regime=normal sc=kv_cluster r=2 rt=go
+18:04:03Z RUN regime=normal sc=kv_cluster r=2 rt=beamc
+18:04:05Z RUN regime=normal sc=kv_cluster r=2 rt=beam
+18:12:36Z GATE [normal/kv_cluster/r3] cpu_busy=15% load1=25.98 waited=509s
+18:12:36Z RUN regime=normal sc=kv_cluster r=3 rt=go
+18:12:37Z RUN regime=normal sc=kv_cluster r=3 rt=node
+18:12:39Z RUN regime=normal sc=kv_cluster r=3 rt=beam
+18:12:41Z RUN regime=normal sc=kv_cluster r=3 rt=bun
+18:12:43Z RUN regime=normal sc=kv_cluster r=3 rt=pion
+18:12:44Z RUN regime=normal sc=kv_cluster r=3 rt=beamc
+18:12:49Z GATE [normal/pubsub_mesh/r1] cpu_busy=15% load1=21.72 waited=4s
+18:12:49Z RUN regime=normal sc=pubsub_mesh r=1 rt=beam
+18:12:50Z RUN regime=normal sc=pubsub_mesh r=1 rt=beamc
+18:12:50Z RUN regime=normal sc=pubsub_mesh r=1 rt=go
+18:12:51Z RUN regime=normal sc=pubsub_mesh r=1 rt=pion
+18:12:51Z RUN regime=normal sc=pubsub_mesh r=1 rt=node
+18:12:53Z RUN regime=normal sc=pubsub_mesh r=1 rt=bun
+18:12:58Z GATE [normal/pubsub_mesh/r2] cpu_busy=2% load1=18.53 waited=4s
+18:12:58Z RUN regime=normal sc=pubsub_mesh r=2 rt=bun
+18:12:59Z RUN regime=normal sc=pubsub_mesh r=2 rt=node
+18:13:00Z RUN regime=normal sc=pubsub_mesh r=2 rt=pion
+18:13:00Z RUN regime=normal sc=pubsub_mesh r=2 rt=go
+18:13:01Z RUN regime=normal sc=pubsub_mesh r=2 rt=beamc
+18:13:01Z RUN regime=normal sc=pubsub_mesh r=2 rt=beam
+18:13:06Z GATE [normal/pubsub_mesh/r3] cpu_busy=2% load1=17.61 waited=4s
+18:13:06Z RUN regime=normal sc=pubsub_mesh r=3 rt=go
+18:13:07Z RUN regime=normal sc=pubsub_mesh r=3 rt=node
+18:13:08Z RUN regime=normal sc=pubsub_mesh r=3 rt=beam
+18:13:08Z RUN regime=normal sc=pubsub_mesh r=3 rt=bun
+18:13:09Z RUN regime=normal sc=pubsub_mesh r=3 rt=pion
+18:13:10Z RUN regime=normal sc=pubsub_mesh r=3 rt=beamc
+18:13:15Z GATE [normal/raft_log/r1] cpu_busy=5% load1=14.97 waited=4s
+18:13:15Z RUN regime=normal sc=raft_log r=1 rt=beam
+18:13:16Z RUN regime=normal sc=raft_log r=1 rt=beamc
+18:13:16Z RUN regime=normal sc=raft_log r=1 rt=go
+18:13:17Z RUN regime=normal sc=raft_log r=1 rt=pion
+18:13:18Z RUN regime=normal sc=raft_log r=1 rt=node
+18:13:19Z RUN regime=normal sc=raft_log r=1 rt=bun
+18:13:24Z GATE [normal/raft_log/r2] cpu_busy=7% load1=13.27 waited=4s
+18:13:24Z RUN regime=normal sc=raft_log r=2 rt=bun
+18:13:26Z RUN regime=normal sc=raft_log r=2 rt=node
+18:13:28Z RUN regime=normal sc=raft_log r=2 rt=pion
+18:13:28Z RUN regime=normal sc=raft_log r=2 rt=go
+18:13:29Z RUN regime=normal sc=raft_log r=2 rt=beamc
+18:13:30Z RUN regime=normal sc=raft_log r=2 rt=beam
+18:13:35Z GATE [normal/raft_log/r3] cpu_busy=25% load1=11.77 waited=4s
+18:13:35Z RUN regime=normal sc=raft_log r=3 rt=go
+18:13:36Z RUN regime=normal sc=raft_log r=3 rt=node
+18:13:38Z RUN regime=normal sc=raft_log r=3 rt=beam
+18:13:39Z RUN regime=normal sc=raft_log r=3 rt=bun
+18:13:41Z RUN regime=normal sc=raft_log r=3 rt=pion
+18:13:41Z RUN regime=normal sc=raft_log r=3 rt=beamc
+18:13:56Z GATE [normal/gateway_mesh/r1] cpu_busy=12% load1=10.25 waited=14s
+18:13:56Z RUN regime=normal sc=gateway_mesh r=1 rt=beam
+18:13:57Z RUN regime=normal sc=gateway_mesh r=1 rt=beamc
+18:13:58Z RUN regime=normal sc=gateway_mesh r=1 rt=go
+18:13:59Z RUN regime=normal sc=gateway_mesh r=1 rt=pion
+18:14:00Z RUN regime=normal sc=gateway_mesh r=1 rt=node
+18:14:02Z RUN regime=normal sc=gateway_mesh r=1 rt=bun
+18:14:07Z GATE [normal/gateway_mesh/r2] cpu_busy=25% load1=9.54 waited=4s
+18:14:07Z RUN regime=normal sc=gateway_mesh r=2 rt=bun
+18:14:09Z RUN regime=normal sc=gateway_mesh r=2 rt=node
+18:14:11Z RUN regime=normal sc=gateway_mesh r=2 rt=pion
+18:14:11Z RUN regime=normal sc=gateway_mesh r=2 rt=go
+18:14:12Z RUN regime=normal sc=gateway_mesh r=2 rt=beamc
+18:14:13Z RUN regime=normal sc=gateway_mesh r=2 rt=beam
+18:14:28Z GATE [normal/gateway_mesh/r3] cpu_busy=18% load1=10.07 waited=14s
+18:14:28Z RUN regime=normal sc=gateway_mesh r=3 rt=go
+18:14:29Z RUN regime=normal sc=gateway_mesh r=3 rt=node
+18:14:31Z RUN regime=normal sc=gateway_mesh r=3 rt=beam
+18:14:32Z RUN regime=normal sc=gateway_mesh r=3 rt=bun
+18:14:34Z RUN regime=normal sc=gateway_mesh r=3 rt=pion
+18:14:35Z RUN regime=normal sc=gateway_mesh r=3 rt=beamc
+18:25:53Z GATE [normal/gateway_mesh_hol/r1] cpu_busy=29% load1=23.78 waited=678s
+18:25:53Z RUN regime=normal sc=gateway_mesh_hol r=1 rt=beam
+18:25:54Z RUN regime=normal sc=gateway_mesh_hol r=1 rt=beamc
+18:25:55Z RUN regime=normal sc=gateway_mesh_hol r=1 rt=go
+18:25:56Z RUN regime=normal sc=gateway_mesh_hol r=1 rt=pion
+18:25:56Z RUN regime=normal sc=gateway_mesh_hol r=1 rt=node
+18:25:58Z RUN regime=normal sc=gateway_mesh_hol r=1 rt=bun
+18:26:53Z GATE [normal/gateway_mesh_hol/r2] cpu_busy=20% load1=16.28 waited=54s
+18:26:53Z RUN regime=normal sc=gateway_mesh_hol r=2 rt=bun
+18:26:54Z RUN regime=normal sc=gateway_mesh_hol r=2 rt=node
+18:26:55Z RUN regime=normal sc=gateway_mesh_hol r=2 rt=pion
+18:26:56Z RUN regime=normal sc=gateway_mesh_hol r=2 rt=go
+18:26:57Z RUN regime=normal sc=gateway_mesh_hol r=2 rt=beamc
+18:26:58Z RUN regime=normal sc=gateway_mesh_hol r=2 rt=beam
+18:27:03Z GATE [normal/gateway_mesh_hol/r3] cpu_busy=13% load1=15.85 waited=4s
+18:27:03Z RUN regime=normal sc=gateway_mesh_hol r=3 rt=go
+18:27:04Z RUN regime=normal sc=gateway_mesh_hol r=3 rt=node
+18:27:05Z RUN regime=normal sc=gateway_mesh_hol r=3 rt=beam
+18:27:06Z RUN regime=normal sc=gateway_mesh_hol r=3 rt=bun
+18:27:07Z RUN regime=normal sc=gateway_mesh_hol r=3 rt=pion
+18:27:08Z RUN regime=normal sc=gateway_mesh_hol r=3 rt=beamc
+18:27:13Z GATE [oversub4c/kv_cluster/r1] cpu_busy=15% load1=16.06 waited=4s
+18:27:13Z RUN regime=oversub4c sc=kv_cluster r=1 rt=beam
+18:27:24Z RUN regime=oversub4c sc=kv_cluster r=1 rt=beamc
+18:27:27Z RUN regime=oversub4c sc=kv_cluster r=1 rt=go
+18:27:29Z RUN regime=oversub4c sc=kv_cluster r=1 rt=pion
+18:27:31Z RUN regime=oversub4c sc=kv_cluster r=1 rt=node
+18:27:37Z RUN regime=oversub4c sc=kv_cluster r=1 rt=bun
+18:28:04Z GATE [oversub4c/kv_cluster/r2] cpu_busy=18% load1=19.82 waited=20s
+18:28:04Z RUN regime=oversub4c sc=kv_cluster r=2 rt=bun
+18:28:11Z RUN regime=oversub4c sc=kv_cluster r=2 rt=node
+18:28:22Z RUN regime=oversub4c sc=kv_cluster r=2 rt=pion
+18:28:26Z RUN regime=oversub4c sc=kv_cluster r=2 rt=go
+18:28:32Z RUN regime=oversub4c sc=kv_cluster r=2 rt=beamc
+18:28:40Z RUN regime=oversub4c sc=kv_cluster r=2 rt=beam
+19:03:50Z GATE [oversub4c/kv_cluster/r3] cpu_busy=28% load1=26.53 waited=2088s
+19:03:50Z RUN regime=oversub4c sc=kv_cluster r=3 rt=go
+19:03:53Z RUN regime=oversub4c sc=kv_cluster r=3 rt=node
+19:03:58Z RUN regime=oversub4c sc=kv_cluster r=3 rt=beam
+19:04:11Z RUN regime=oversub4c sc=kv_cluster r=3 rt=bun
+19:04:14Z RUN regime=oversub4c sc=kv_cluster r=3 rt=pion
+19:04:16Z RUN regime=oversub4c sc=kv_cluster r=3 rt=beamc
+19:04:23Z GATE [oversub4c/pubsub_mesh/r1] cpu_busy=28% load1=23.17 waited=4s
+19:04:23Z RUN regime=oversub4c sc=pubsub_mesh r=1 rt=beam
+19:04:26Z RUN regime=oversub4c sc=pubsub_mesh r=1 rt=beamc
+19:04:28Z RUN regime=oversub4c sc=pubsub_mesh r=1 rt=go
+19:04:29Z RUN regime=oversub4c sc=pubsub_mesh r=1 rt=pion
+19:04:30Z RUN regime=oversub4c sc=pubsub_mesh r=1 rt=node
+19:04:32Z RUN regime=oversub4c sc=pubsub_mesh r=1 rt=bun
+19:04:38Z GATE [oversub4c/pubsub_mesh/r2] cpu_busy=27% load1=20.78 waited=4s
+19:04:38Z RUN regime=oversub4c sc=pubsub_mesh r=2 rt=bun
+19:04:40Z RUN regime=oversub4c sc=pubsub_mesh r=2 rt=node
+19:04:42Z RUN regime=oversub4c sc=pubsub_mesh r=2 rt=pion
+19:04:43Z RUN regime=oversub4c sc=pubsub_mesh r=2 rt=go
+19:04:44Z RUN regime=oversub4c sc=pubsub_mesh r=2 rt=beamc
+19:04:46Z RUN regime=oversub4c sc=pubsub_mesh r=2 rt=beam
+19:05:19Z GATE [oversub4c/pubsub_mesh/r3] cpu_busy=22% load1=14.47 waited=30s
+19:05:19Z RUN regime=oversub4c sc=pubsub_mesh r=3 rt=go
+19:05:21Z RUN regime=oversub4c sc=pubsub_mesh r=3 rt=node
+19:05:23Z RUN regime=oversub4c sc=pubsub_mesh r=3 rt=beam
+19:05:27Z RUN regime=oversub4c sc=pubsub_mesh r=3 rt=bun
+19:05:29Z RUN regime=oversub4c sc=pubsub_mesh r=3 rt=pion
+19:05:30Z RUN regime=oversub4c sc=pubsub_mesh r=3 rt=beamc
+19:05:35Z GATE [oversub4c/raft_log/r1] cpu_busy=20% load1=14.45 waited=4s
+19:05:35Z RUN regime=oversub4c sc=raft_log r=1 rt=beam
+19:05:44Z RUN regime=oversub4c sc=raft_log r=1 rt=beamc
+19:05:46Z RUN regime=oversub4c sc=raft_log r=1 rt=go
+19:05:47Z RUN regime=oversub4c sc=raft_log r=1 rt=pion
+19:05:49Z RUN regime=oversub4c sc=raft_log r=1 rt=node
+19:05:52Z RUN regime=oversub4c sc=raft_log r=1 rt=bun
+19:05:59Z GATE [oversub4c/raft_log/r2] cpu_busy=25% load1=13.86 waited=4s
+19:05:59Z RUN regime=oversub4c sc=raft_log r=2 rt=bun
+19:06:02Z RUN regime=oversub4c sc=raft_log r=2 rt=node
+19:06:05Z RUN regime=oversub4c sc=raft_log r=2 rt=pion
+19:06:06Z RUN regime=oversub4c sc=raft_log r=2 rt=go
+19:06:08Z RUN regime=oversub4c sc=raft_log r=2 rt=beamc
+19:06:10Z RUN regime=oversub4c sc=raft_log r=2 rt=beam
+19:06:22Z GATE [oversub4c/raft_log/r3] cpu_busy=22% load1=12.58 waited=4s
+19:06:22Z RUN regime=oversub4c sc=raft_log r=3 rt=go
+19:06:23Z RUN regime=oversub4c sc=raft_log r=3 rt=node
+19:06:26Z RUN regime=oversub4c sc=raft_log r=3 rt=beam
+19:06:34Z RUN regime=oversub4c sc=raft_log r=3 rt=bun
+19:06:36Z RUN regime=oversub4c sc=raft_log r=3 rt=pion
+19:06:38Z RUN regime=oversub4c sc=raft_log r=3 rt=beamc
+19:06:44Z GATE [oversub4c/gateway_mesh/r1] cpu_busy=21% load1=11.90 waited=4s
+19:06:44Z RUN regime=oversub4c sc=gateway_mesh r=1 rt=beam
+19:06:49Z RUN regime=oversub4c sc=gateway_mesh r=1 rt=beamc
+19:06:52Z RUN regime=oversub4c sc=gateway_mesh r=1 rt=go
+19:06:54Z RUN regime=oversub4c sc=gateway_mesh r=1 rt=pion
+19:06:56Z RUN regime=oversub4c sc=gateway_mesh r=1 rt=node
+19:07:01Z RUN regime=oversub4c sc=gateway_mesh r=1 rt=bun
+19:46:32Z GATE [oversub4c/gateway_mesh/r2] cpu_busy=27% load1=26.11 waited=2367s
+19:46:32Z RUN regime=oversub4c sc=gateway_mesh r=2 rt=bun
+19:46:36Z RUN regime=oversub4c sc=gateway_mesh r=2 rt=node
+19:46:41Z RUN regime=oversub4c sc=gateway_mesh r=2 rt=pion
+19:46:42Z RUN regime=oversub4c sc=gateway_mesh r=2 rt=go
+19:46:44Z RUN regime=oversub4c sc=gateway_mesh r=2 rt=beamc
+19:46:46Z RUN regime=oversub4c sc=gateway_mesh r=2 rt=beam
+19:47:40Z GATE [oversub4c/gateway_mesh/r3] cpu_busy=24% load1=24.91 waited=46s
+19:47:40Z RUN regime=oversub4c sc=gateway_mesh r=3 rt=go
+19:47:42Z RUN regime=oversub4c sc=gateway_mesh r=3 rt=node
+19:47:51Z RUN regime=oversub4c sc=gateway_mesh r=3 rt=beam
+19:47:59Z RUN regime=oversub4c sc=gateway_mesh r=3 rt=bun
+19:48:02Z RUN regime=oversub4c sc=gateway_mesh r=3 rt=pion
+19:48:04Z RUN regime=oversub4c sc=gateway_mesh r=3 rt=beamc
+19:56:17Z GATE [oversub4c/gateway_mesh_hol/r1] cpu_busy=13% load1=14.66 waited=491s
+19:56:17Z RUN regime=oversub4c sc=gateway_mesh_hol r=1 rt=beam
+19:56:24Z RUN regime=oversub4c sc=gateway_mesh_hol r=1 rt=beamc
+19:56:28Z RUN regime=oversub4c sc=gateway_mesh_hol r=1 rt=go
+19:56:30Z RUN regime=oversub4c sc=gateway_mesh_hol r=1 rt=pion
+19:56:31Z RUN regime=oversub4c sc=gateway_mesh_hol r=1 rt=node
+19:56:35Z RUN regime=oversub4c sc=gateway_mesh_hol r=1 rt=bun
+20:15:56Z GATE [oversub4c/gateway_mesh_hol/r2] cpu_busy=27% load1=20.25 waited=1158s
+20:15:56Z RUN regime=oversub4c sc=gateway_mesh_hol r=2 rt=bun
+20:15:58Z RUN regime=oversub4c sc=gateway_mesh_hol r=2 rt=node
+20:16:01Z RUN regime=oversub4c sc=gateway_mesh_hol r=2 rt=pion
+20:16:02Z RUN regime=oversub4c sc=gateway_mesh_hol r=2 rt=go
+20:16:04Z RUN regime=oversub4c sc=gateway_mesh_hol r=2 rt=beamc
+20:16:05Z RUN regime=oversub4c sc=gateway_mesh_hol r=2 rt=beam
+20:16:25Z GATE [oversub4c/gateway_mesh_hol/r3] cpu_busy=19% load1=17.59 waited=12s
+20:16:25Z RUN regime=oversub4c sc=gateway_mesh_hol r=3 rt=go
+20:16:26Z RUN regime=oversub4c sc=gateway_mesh_hol r=3 rt=node
+20:16:29Z RUN regime=oversub4c sc=gateway_mesh_hol r=3 rt=beam
+20:16:34Z RUN regime=oversub4c sc=gateway_mesh_hol r=3 rt=bun
+20:16:36Z RUN regime=oversub4c sc=gateway_mesh_hol r=3 rt=pion
+20:16:38Z RUN regime=oversub4c sc=gateway_mesh_hol r=3 rt=beamc
+=== DAILY 2026-12-25 BENCHMARK END 2026-12-24T20:16:40Z ===
+STRAY_BURNERS=0
+    72 /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/results_full_daily_2026-12-25_norm_pvg2.jsonl
+    18 /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/results_gw_hol_daily_2026-12-25_norm_pvg2.jsonl
+    72 /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/results_full_daily_2026-12-25_oversub_pvg2.jsonl
+    18 /data/station/remote/sessions/56eafb0b1ac6babd396514752fdaf61c7965cee091d4d3a5c72e945d30473572/work/netbench/results_gw_hol_daily_2026-12-25_oversub_pvg2.jsonl
+   180 total
