@@ -4,7 +4,8 @@
 run.py check                      every program at the official test size against the official output
 run.py bench OUT.jsonl [ROUNDS]   timed rounds (default 5), one JSON line per run
 
-Env: CLBG_FIXTURES, ERL_BIN, NODE_BIN, BUN_BIN; DEADLINE (epoch s) ends the wait for a quiet host (exit 7).
+Env: CLBG_FIXTURES, ERL_BIN, NODE_BIN, BUN_BIN; DEADLINE (epoch s) ends the wait for a quiet host (exit 7);
+RESUME=1 keeps the finished rounds already in OUT.jsonl and runs only the missing ones.
 A run that lasts over RUN_LIMIT seconds (default 120) is killed and counts as failed.
 Every timed output must equal BEAM's output for the same input, byte for byte.
 """
@@ -94,22 +95,34 @@ def main():
             print(f"CLBG_CHECK={len(TASKS) * len(RUNTIMES) - bad}/{len(TASKS) * len(RUNTIMES)}")
             return bad > 0
         rounds = int(sys.argv[3]) if len(sys.argv) > 3 else 5
-        ref, total = {}, 0
+        done = {}
+        if os.environ.get("RESUME") == "1" and os.path.exists(sys.argv[2]):
+            for x in open(sys.argv[2]):
+                r = json.loads(x)
+                done.setdefault((r["task"], r["round"]), []).append(x)
+            done = {k: v for k, v in done.items() if len(v) == len(RUNTIMES)}
         with open(sys.argv[2], "w") as log:
+            log.writelines(x for v in done.values() for x in v)
+            log.flush()
             for task, (_, n) in TASKS.items():
+                todo = [k for k in range(rounds) if (task, k + 1) not in done]
+                if not todo:
+                    continue
                 stdin = None
                 if task in STDIN:
                     stdin = d / "in"
                     run("go", "fasta", n, None, stdin)
-                for k in range(rounds):
+                for k in todo:
                     quiet = gate()
                     for rt in RUNTIMES[k % 6:] + RUNTIMES[:k % 6]:
                         r = run(rt, task, "0" if stdin else n, stdin, out)
                         log.write(json.dumps({"task": task, "n": n, "round": k + 1, "runtime": rt, "gate_busy": quiet, **r}) + "\n")
-                        log.flush(); total += 1
-                        if rt == "beam":
-                            ref.setdefault(task, r["sha256"])
+                        log.flush()
         rows = [json.loads(x) for x in open(sys.argv[2])]
+        total, ref = len(rows), {}
+        for r in rows:
+            if r["runtime"] == "beam":
+                ref.setdefault(r["task"], r["sha256"])
         for r in rows:
             if r["exit"] or r["sha256"] != ref[r["task"]]:
                 bad += 1
