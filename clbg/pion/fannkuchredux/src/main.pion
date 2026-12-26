@@ -1,0 +1,140 @@
+/// CLBG fannkuch-redux: port of Go #3 (Oleg Mazurov's chunked permutations, 720 chunks, 4 threads).
+fn chunk(n : Int, fact : ImmArray[Int], idx_min : Int, idx_max : Int) -> (Int, Int) {
+  let p : FixedArray[Int] = FixedArray::makei(16, fn(i) { i })
+  let pp : FixedArray[Int] = FixedArray::make(16, 0)
+  let count : FixedArray[Int] = FixedArray::make(16, 0)
+  let mut i = n - 1
+  let mut idx = idx_min
+  while i > 0 {
+    let d = idx / fact[i]
+    count[i] = d
+    idx = idx % fact[i]
+    p.blit_to(pp, 16)
+    for j in 0..=i {
+      p[j] = if j + d <= i { pp[j + d] } else { pp[j + d - i - 1] }
+    }
+    i = i - 1
+  }
+  let mut max_flips = 1
+  let mut check = 0
+  let mut sign = true
+  idx = idx_min
+  while true {
+    let mut first = p[0]
+    if first != 0 {
+      let mut flips = 1
+      if p[first] != 0 {
+        p.blit_to(pp, 16)
+        let mut p0 = first
+        while true {
+          flips = flips + 1
+          let mut a = 1
+          let mut b = p0 - 1
+          while a < b {
+            let t = pp[a]
+            pp[a] = pp[b]
+            pp[b] = t
+            a = a + 1
+            b = b - 1
+          }
+          let t = pp[p0]
+          pp[p0] = p0
+          p0 = t
+          if pp[p0] == 0 {
+            break
+          }
+        }
+      }
+      if max_flips < flips {
+        max_flips = flips
+      }
+      check = if sign { check + flips } else { check - flips }
+    }
+    idx = idx + 1
+    if idx == idx_max {
+      break
+    }
+    if sign {
+      p[0] = p[1]
+      p[1] = first
+    } else {
+      let t = p[1]
+      p[1] = p[2]
+      p[2] = t
+      let mut k = 2
+      while true {
+        count[k] = count[k] + 1
+        if count[k] <= k {
+          break
+        }
+        count[k] = 0
+        for j in 0..=k {
+          p[j] = p[j + 1]
+        }
+        p[k + 1] = first
+        first = p[0]
+        k = k + 1
+      }
+    }
+    sign = !sign
+  }
+  (max_flips, check)
+}
+
+fn arg_n(world : World) -> Int {
+  let args = args_get(world)
+  if args.length() > 1 {
+    args[1].to_int().unwrap_or(0)
+  } else {
+    0
+  }
+}
+
+pub fn main(world : World) -> Int {
+  let n = arg_n(world)
+  let f : Array[Int] = [1]
+  for i in 1..=n {
+    f.push(f[i - 1] * i)
+  }
+  let total = f[n]
+  let fact = f.to_imm()
+  let mut size = (total + 719) / 720
+  size = size + size % 2
+  let chunk_size = size
+  let tasks = (total + chunk_size - 1) / chunk_size
+  let next = AtomicInt::new(0)
+  let ch : Channel[(Int, Int)] = Channel::new(4)
+  scope(world, fn(s : Scope) -> Unit {
+    for _ in 0..4 {
+      spawn(s, fn() -> Unit {
+        let mut res = 0
+        let mut chk = 0
+        while true {
+          let t = next.fetch_add(1)
+          if t >= tasks {
+            break
+          }
+          let lo = t * chunk_size
+          let hi = if lo + chunk_size < total { lo + chunk_size } else { total }
+          let (m, c) = chunk(n, fact, lo, hi)
+          res = if m > res { m } else { res }
+          chk = chk + c
+        }
+        let _ = ch.send((res, chk))
+      })
+    }
+  })
+  let mut res = 0
+  let mut chk = 0
+  for _ in 0..4 {
+    match ch.recv() {
+      Some((m, c)) => {
+        res = if m > res { m } else { res }
+        chk = chk + c
+      }
+      None => return 1
+    }
+  }
+  io_println(world, "\{chk}\nPfannkuchen(\{n}) = \{res}")
+  0
+}

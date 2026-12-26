@@ -1,0 +1,61 @@
+/// CLBG regex-redux: port of Go #3 (one thread per variant, one for the substitutions).
+import "os"
+import "regex"
+
+fn replace(text : String, pattern : String, rep : String) -> String {
+  match regex::compile(pattern) {
+    Ok(re) => re.replace_all(text, rep)
+    Err(_) => panic("bad pattern")
+  }
+}
+
+fn count(text : String, pattern : String) -> Int {
+  match regex::compile(pattern) {
+    Ok(re) => re.find_iter(text).length()
+    Err(_) => panic("bad pattern")
+  }
+}
+
+pub fn main(world : World) -> Int {
+  let raw = match os::stdin_read_all_bytes(world) {
+    Ok(b) => b.to_string()
+    Err(_) => return 1
+  }
+  let seq = replace(raw, "(>[^\n]+)?\n", "")
+  let variants : ImmArray[String] = [
+    "agggtaaa|tttaccct",
+    "[cgt]gggtaaa|tttaccc[acg]",
+    "a[act]ggtaaa|tttacc[agt]t",
+    "ag[act]gtaaa|tttac[agt]ct",
+    "agg[act]taaa|ttta[agt]cct",
+    "aggg[acg]aaa|ttt[cgt]ccct",
+    "agggt[cgt]aa|tt[acg]accct",
+    "agggta[cgt]a|t[acg]taccct",
+    "agggtaa[cgt]|[acg]ttaccct",
+  ]
+  let ch : Channel[(Int, Int)] = Channel::new(10)
+  scope(world, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let a = replace(seq, "tHa[Nt]", "<4>")
+      let b = replace(a, "aND|caN|Ha[DS]|WaS", "<3>")
+      let c = replace(b, "a[NSt]|BY", "<2>")
+      let d = replace(c, "<[^>]*>", "|")
+      let e = replace(d, "\\|[^|][^|]*\\|", "-")
+      let _ = ch.send((9, e.length()))
+    })
+    for i in 0..9 {
+      spawn(s, fn() -> Unit { let _ = ch.send((i, count(seq, variants[i]))) })
+    }
+  })
+  let results : Array[Int] = Array::make(10, 0)
+  for _ in 0..10 {
+    if ch.recv() is Some((i, v)) {
+      results[i] = v
+    }
+  }
+  for i in 0..9 {
+    io_println(world, "\{variants[i]} \{results[i]}")
+  }
+  io_println(world, "\n\{raw.length()}\n\{seq.length()}\n\{results[9]}")
+  0
+}

@@ -1,0 +1,6 @@
+[package]
+name = "fannkuchredux"
+version = "0.1.0"
+
+[dependencies]
+os = { std = true }

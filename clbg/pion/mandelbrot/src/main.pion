@@ -1,0 +1,97 @@
+/// CLBG mandelbrot: port of Go #4 (2 threads per CPU take rows from an atomic counter, 2 points at a time).
+import "os"
+
+fn render_row(size : Int, y : Int, initial_r : ImmArray[Double], ci : Double) -> ImmBytes {
+  let row = Bytes::new(size >> 3)
+  for xb in 0..(size >> 3) {
+    let mut res = 0
+    let mut i = 0
+    while i < 8 {
+      let cr1 = initial_r[(xb << 3) + i]
+      let cr2 = initial_r[(xb << 3) + i + 1]
+      let mut zr1 = cr1
+      let mut zi1 = ci
+      let mut zr2 = cr2
+      let mut zi2 = ci
+      let mut b = 0
+      let mut j = 0
+      while j < 50 {
+        let tr1 = zr1 * zr1
+        let ti1 = zi1 * zi1
+        zi1 = 2.0 * zr1 * zi1 + ci
+        zr1 = tr1 - ti1 + cr1
+        if tr1 + ti1 > 4.0 {
+          b = b | 2
+          if b == 3 {
+            break
+          }
+        }
+        let tr2 = zr2 * zr2
+        let ti2 = zi2 * zi2
+        zi2 = 2.0 * zr2 * zi2 + ci
+        zr2 = tr2 - ti2 + cr2
+        if tr2 + ti2 > 4.0 {
+          b = b | 1
+          if b == 3 {
+            break
+          }
+        }
+        j = j + 1
+      }
+      res = (res << 2) | b
+      i = i + 2
+    }
+    row[xb] = (res ^ 255).to_byte()
+  }
+  row.take_imm()
+}
+
+fn arg_n(world : World) -> Int {
+  let args = args_get(world)
+  if args.length() > 1 {
+    args[1].to_int().unwrap_or(0)
+  } else {
+    0
+  }
+}
+
+pub fn main(world : World) -> Int {
+  let size = arg_n(world)
+  let pool = os::cpu_count(world) * 2
+  let inv = 2.0 / (size as Double)
+  let r : Array[Double] = Array::with_capacity(size)
+  for x in 0..size {
+    r.push(inv * (x as Double) - 1.5)
+  }
+  let initial_r = r.to_imm()
+  let next = AtomicInt::new(0)
+  let ch : Channel[(Int, ImmBytes)] = Channel::new(size)
+  scope(world, fn(s : Scope) -> Unit {
+    for _ in 0..pool {
+      spawn(s, fn() -> Unit {
+        while true {
+          let y = next.fetch_add(1)
+          if y >= size {
+            break
+          }
+          let _ = ch.send((y, render_row(size, y, initial_r, inv * (y as Double) - 1.0)))
+        }
+      })
+    }
+  })
+  let rows : Array[ImmBytes] = Array::make(size, ImmBytes::new())
+  for _ in 0..size {
+    if ch.recv() is Some((y, row)) {
+      rows[y] = row
+    }
+  }
+  let sb = StringBuilder::new()
+  sb.write_string("P4\n\{size} \{size}\n")
+  for row in rows {
+    sb.write_bytes(row)
+  }
+  match os::stdout_write(world, sb.take_bytes()) {
+    Ok(_) => 0
+    Err(_) => 1
+  }
+}

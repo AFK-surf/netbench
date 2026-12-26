@@ -5,6 +5,7 @@ Realistic multi-node distributed network benchmarks comparing **Elixir-on-BEAM (
 - **Design & Wire Protocols**: [`docs/DESIGN.md`](docs/DESIGN.md)
 - **Full Benchmark Report & Analysis**: [`docs/REPORT.md`](docs/REPORT.md)
 - [Linux Pion Fibers and io_uring comparison](docs/PION_AIO.md) covers KV and gateway 4a/4b, including cooperative checks. It runs separately from the six-runtime daily suite.
+- [CLBG in the daily run](clbg/README.md): the ten Computer Language Benchmarks Game programs on the same six runtimes, part of the daily suite since 2026-12-27.
 - **Raw Data (48 interleaved runs + HoL stress test + build logs)**: [`docs/raw/`](docs/raw/)
 
 ## Benchmark Scenarios (All Multi-Process TCP Clusters)

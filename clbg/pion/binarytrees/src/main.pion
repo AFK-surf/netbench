@@ -1,0 +1,80 @@
+/// CLBG binary-trees: port of Go #2 (one thread per depth; every node, leaves included, is allocated).
+struct Tree {
+  left : Option[Tree]
+  right : Option[Tree]
+}
+
+fn new_tree(depth : Int) -> Tree {
+  if depth > 0 {
+    Tree::{ left: Some(new_tree(depth - 1)), right: Some(new_tree(depth - 1)) }
+  } else {
+    Tree::{ left: None, right: None }
+  }
+}
+
+fn count(t : Tree) -> Int {
+  match (t.left, t.right) {
+    (Some(l), Some(r)) => 1 + count(r) + count(l)
+    _ => 1
+  }
+}
+
+fn arg_n(world : World) -> Int {
+  let args = args_get(world)
+  if args.length() > 1 {
+    args[1].to_int().unwrap_or(0)
+  } else {
+    0
+  }
+}
+
+pub fn main(world : World) -> Int {
+  let min_depth = 4
+  let n = arg_n(world)
+  let max_depth = if n < min_depth + 2 { min_depth + 2 } else { n }
+  let lines = 2 + (max_depth - min_depth) / 2
+  let ch : Channel[(Int, String)] = Channel::new(lines)
+  let long_ch : Channel[Tree] = Channel::new(1)
+  scope(world, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let c = count(new_tree(max_depth + 1))
+      let _ = ch.send((0, "stretch tree of depth \{max_depth + 1}\t check: \{c}"))
+    })
+    spawn(s, fn() -> Unit { let _ = long_ch.send(new_tree(max_depth)) })
+    let mut index = 1
+    let mut d = min_depth
+    while d <= max_depth {
+      let depth = d
+      let slot = index
+      spawn(s, fn() -> Unit {
+        let iterations = 1 << (max_depth - depth + min_depth)
+        let mut acc = 0
+        let mut i = 0
+        while i < iterations {
+          acc = acc + count(new_tree(depth))
+          i = i + 1
+        }
+        let _ = ch.send((slot, "\{iterations}\t trees of depth \{depth}\t check: \{acc}"))
+      })
+      index = index + 1
+      d = d + 2
+    }
+  })
+  let out : Array[String] = Array::make(lines, "")
+  let mut got = 0
+  while got < lines {
+    match ch.recv() {
+      Some((i, s)) => out[i] = s
+      None => return 1
+    }
+    got = got + 1
+  }
+  for line in out {
+    io_println(world, line)
+  }
+  match long_ch.recv() {
+    Some(t) => io_println(world, "long lived tree of depth \{max_depth}\t check: \{count(t)}")
+    None => return 1
+  }
+  0
+}

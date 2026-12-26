@@ -1,0 +1,126 @@
+/// CLBG fasta: port of Go #2 (sequential LCG, parallel character selection, ordered output).
+import "os"
+
+let WIDTH : Int = 60
+let CHUNK : Int = 60000
+let WORKERS : Int = 4
+
+fn repeat_fasta(sb : StringBuilder, alu : String, count : Int) -> Unit {
+  let wrapped = alu + alu.slice(0, WIDTH)
+  let mut left = count
+  let mut pos = 0
+  while left > 0 {
+    let line = if left < WIDTH { left } else { WIDTH }
+    sb.write_substring(wrapped, pos, pos + line)
+    sb.write_byte(b'\n')
+    pos = pos + line
+    if pos >= alu.length() {
+      pos = pos - alu.length()
+    }
+    left = left - line
+  }
+}
+
+fn generate_dna(chars : String, probs : ImmArray[Double], rb : ImmArray[Double]) -> ImmBytes {
+  let n = rb.length()
+  let out = Bytes::new(n + (n + WIDTH - 1) / WIDTH)
+  let mut o = 0
+  let mut i = 0
+  while i < n {
+    let end = if i + WIDTH < n { i + WIDTH } else { n }
+    while i < end {
+      let r = rb[i]
+      let mut k = 0
+      while probs[k] < r {
+        k = k + 1
+      }
+      out[o] = chars.code_unit_at(k).to_byte()
+      o = o + 1
+      i = i + 1
+    }
+    out[o] = b'\n'
+    o = o + 1
+  }
+  out.take_imm()
+}
+
+fn random_fasta(world : World, chars : String, weights : Array[Double], count : Int, seed0 : Int) -> Int {
+  let cum : Array[Double] = []
+  let mut acc = 0.0
+  for w in weights {
+    acc = acc + w
+    cum.push(acc)
+  }
+  let probs = cum.to_imm()
+  let chunks = (count + CHUNK - 1) / CHUNK
+  let inputs : Array[Channel[ImmArray[Double]]] = []
+  let outputs : Array[Channel[ImmBytes]] = []
+  for _ in 0..WORKERS {
+    inputs.push(Channel::new(1))
+    outputs.push(Channel::new(1))
+  }
+  let outs = outputs.to_imm()
+  let mut seed = seed0
+  scope(world, fn(s : Scope) -> Unit {
+    for w in 0..WORKERS {
+      let inp = inputs[w]
+      let out = outputs[w]
+      spawn(s, fn() -> Unit {
+        while inp.recv() is Some(rb) {
+          let _ = out.send(generate_dna(chars, probs, rb))
+        }
+      })
+    }
+    spawn(s, fn() -> Unit {
+      for c in 0..chunks {
+        match outs[c % WORKERS].recv() {
+          Some(b) => { let _ = os::stdout_write(world, b.to_bytes()) }
+          None => ()
+        }
+      }
+    })
+    for c in 0..chunks {
+      let left = count - c * CHUNK
+      let n = if left < CHUNK { left } else { CHUNK }
+      let rb : Array[Double] = Array::with_capacity(n)
+      for _ in 0..n {
+        seed = (seed * 3877 + 29573) % 139968
+        rb.push((seed as Double) / 139968.0)
+      }
+      let _ = inputs[c % WORKERS].send(rb.take_imm())
+    }
+    for c in inputs {
+      c.close()
+    }
+  })
+  seed
+}
+
+fn arg_n(world : World) -> Int {
+  let args = args_get(world)
+  if args.length() > 1 {
+    args[1].to_int().unwrap_or(0)
+  } else {
+    0
+  }
+}
+
+pub fn main(world : World) -> Int {
+  let n = arg_n(world)
+  let alu = "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA"
+  let sb = StringBuilder::new()
+  sb.write_string(">ONE Homo sapiens alu\n")
+  repeat_fasta(sb, alu, 2 * n)
+  sb.write_string(">TWO IUB ambiguity codes\n")
+  let _ = os::stdout_write_str(world, sb.to_string())
+  let seed = random_fasta(
+    world,
+    "acgtBDHKMNRSVWY",
+    [0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02],
+    3 * n,
+    42,
+  )
+  let _ = os::stdout_write_str(world, ">THREE Homo sapiens frequency\n")
+  let _ = random_fasta(world, "acgt", [0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008], 5 * n, seed)
+  0
+}

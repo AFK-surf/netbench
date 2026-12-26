@@ -1,0 +1,85 @@
+/// CLBG reverse-complement: port of Go #6 (each sequence is split by lines over the CPUs, written in order).
+import "os"
+
+fn table() -> ImmBytes {
+  let t = Bytes::new(256)
+  let src = "ACGTUMRWSYKVHDBN"
+  let dst = "TGCAAKYWSRMBDHVN"
+  for i in 0..src.length() {
+    t[src.code_unit_at(i)] = dst.code_unit_at(i).to_byte()
+    t[src.code_unit_at(i) + 32] = dst.code_unit_at(i).to_byte()
+  }
+  t.take_imm()
+}
+
+/// Lines [first, last) of the reversed complement of seq.
+fn render(seq : ImmBytes, comp : ImmBytes, first : Int, last : Int) -> ImmBytes {
+  let n = seq.length()
+  let lo = first * 60
+  let hi = if last * 60 < n { last * 60 } else { n }
+  let out = Bytes::new(hi - lo + last - first)
+  let mut o = 0
+  let mut i = lo
+  while i < hi {
+    let end = if i + 60 < hi { i + 60 } else { hi }
+    while i < end {
+      out[o] = comp[seq[n - 1 - i].to_int()]
+      o = o + 1
+      i = i + 1
+    }
+    out[o] = b'\n'
+    o = o + 1
+  }
+  out.take_imm()
+}
+
+pub fn main(world : World) -> Int {
+  let cpus = os::cpu_count(world)
+  let data = match os::stdin_read_all_bytes(world) {
+    Ok(b) => b
+    Err(_) => return 1
+  }
+  let comp = table()
+  let n = data.length()
+  let mut pos = 0
+  while pos < n {
+    let head = pos
+    while pos < n && data[pos] != b'\n' {
+      pos = pos + 1
+    }
+    pos = pos + 1
+    let _ = os::stdout_write(world, data.slice(head, pos))
+    let start = pos
+    while pos < n && data[pos] != b'>' {
+      pos = pos + 1
+    }
+    let buf = Bytes::new(pos - start)
+    let mut len = 0
+    for i in start..pos {
+      if data[i] != b'\n' {
+        buf[len] = data[i]
+        len = len + 1
+      }
+    }
+    let seq = buf.slice(0, len).take_imm()
+    let lines = (len + 59) / 60
+    let chs : Array[Channel[ImmBytes]] = []
+    for _ in 0..cpus {
+      chs.push(Channel::new(1))
+    }
+    scope(world, fn(s : Scope) -> Unit {
+      for w in 0..cpus {
+        let ch = chs[w]
+        let first = (w.to_int64() * lines.to_int64() / cpus.to_int64()).to_int()
+        let last = ((w + 1).to_int64() * lines.to_int64() / cpus.to_int64()).to_int()
+        spawn(s, fn() -> Unit { let _ = ch.send(render(seq, comp, first, last)) })
+      }
+      for ch in chs {
+        if ch.recv() is Some(b) {
+          let _ = os::stdout_write(world, b.to_bytes())
+        }
+      }
+    })
+  }
+  0
+}

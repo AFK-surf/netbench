@@ -1,0 +1,83 @@
+/// CLBG pidigits: the algorithm of Go #6 (one thread) on the pion-packages `bigint` package.
+import "bigint"
+
+fn parse_u32_arg(s : String, default_val : Int) -> Int {
+  let n = s.length()
+  if n == 0 {
+    return default_val
+  }
+  let mut acc = 0
+  let mut i = 0
+  while i < n {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 {
+      return default_val
+    }
+    acc = acc * 10 + (c - 48)
+    i = i + 1
+  }
+  acc
+}
+
+fn run_buf(n : Int) -> String {
+  let mut num = bigint::BigIntBuf::from_int(1, 128)
+  let mut acc = bigint::BigIntBuf::from_int(0, 128)
+  let mut den = bigint::BigIntBuf::from_int(1, 128)
+  let mut tmp1 = bigint::BigIntBuf::new(128)
+  let mut k = 0U
+  let mut i = 0
+  let sb = StringBuilder::new()
+  let line = Bytes::new(10)
+  let mut col = 0
+  while i < n {
+    k = k + 1U
+    let k2 = k * 2U + 1U
+    acc.add_mul_uint_in_place(num, 2U)
+    acc.mul_uint_in_place(k2)
+    den.mul_uint_in_place(k2)
+    num.mul_uint_in_place(k)
+    if num.cmp(acc) > 0 {
+      continue
+    }
+    tmp1.copy_from(acc)
+    tmp1.add_mul_uint_in_place(num, 3U)
+    let d3 = tmp1.div_small_uint(den).unwrap_or(0U)
+    tmp1.add_in_place(num)
+    let d4 = tmp1.div_small_uint(den).unwrap_or(0U)
+    if d3 != d4 {
+      continue
+    }
+    line[col] = (48 + d3.to_int()).to_byte()
+    col = col + 1
+    i = i + 1
+    if col == 10 {
+      sb.write_string(line.to_string())
+      sb.write_string("\t:")
+      sb.write_string(i.to_string())
+      sb.write_byte(b'\n')
+      col = 0
+    }
+    acc.sub_mul_uint_in_place(den, d3)
+    acc.mul_uint_in_place(10U)
+    num.mul_uint_in_place(10U)
+  }
+  if col > 0 {
+    let mut k_pad = col
+    while k_pad < 10 {
+      line[k_pad] = b' '
+      k_pad = k_pad + 1
+    }
+    sb.write_string(line.to_string())
+    sb.write_string("\t:")
+    sb.write_string(i.to_string())
+    sb.write_byte(b'\n')
+  }
+  sb.to_string()
+}
+
+pub fn main(world : World) -> Int {
+  let args = args_get(world)
+  let n = if args.length() > 1 { parse_u32_arg(args[1], 2500) } else { 2500 }
+  io_print(world, run_buf(n))
+  0
+}
