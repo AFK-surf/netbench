@@ -1,0 +1,104 @@
+import "aio"
+
+// As in Go, one reader per persistent link routes out-of-order replies by
+// request id. Only the write is serialized. Never wait while holding pending.
+struct Pending {
+  mut closed : Bool
+  calls : Map[Int, Channel[String]]
+}
+
+struct Link {
+  conn : aio::Conn
+  writer : aio::Lock[Unit]
+  pending : Mutex[Pending]
+}
+
+pub struct Pool {
+  priv links : ImmArray[Link]
+  priv seq : AtomicInt
+}
+
+fn remove(link : Link, id : Int) -> Option[Channel[String]] {
+  link.pending.with_lock(fn(p) {
+    let ch = p.calls.get(id)
+    p.calls.remove(id)
+    ch
+  })
+}
+
+fn dispatch(io : aio::Io, link : Link) -> Unit {
+  let r = reader(io, link.conn)
+  while r.line() is Some(line) {
+    let first = simd_find_byte_str(line, 0, line.length(), 32)
+    if first < 0 { break }
+    let next = simd_find_byte_str(line, first + 1, line.length(), 32)
+    let end = if next < 0 { line.length() } else { next }
+    let id = line.slice(first + 1, end).to_int().unwrap_or(-1)
+    match remove(link, id) {
+      Some(ch) => { let _ = ch.send(line) }
+      None => break
+    }
+  }
+  // Mark closed under the same lock as registration so a broken link
+  // cannot leave a request asleep, even if a send is still in progress.
+  io.close(link.conn)
+  link.pending.with_lock(fn(p) {
+    p.closed = true
+    for id in p.calls.keys() {
+      if p.calls.get(id) is Some(ch) { ch.close() }
+      p.calls.remove(id)
+    }
+  })
+}
+
+pub fn dial(io : aio::Io, g : Option[Scope], port : Int, workers : Int) -> Result[Pool, aio::IoError] {
+  let links : Array[Link] = []
+  for _ in 0..<workers {
+    let c = io.connect("127.0.0.1", port)?
+    let link = Link::{
+      conn: c,
+      writer: aio::Lock::new(()),
+      pending: Mutex::new(Pending::{ closed: false, calls: Map::new() }),
+    }
+    let _ = io.concurrent(g, fn() { dispatch(io, link) })?
+    links.push(link)
+  }
+  Ok(Pool::{ links: ImmArray::from_array(links), seq: AtomicInt::new(0) })
+}
+
+pub fn Pool::call(p : Pool, io : aio::Io, op : String, args : String) -> Option[String] {
+  let id = p.seq.fetch_add(1) + 1
+  let link = p.links[id % p.links.length()]
+  let ch : Channel[String] = Channel::new(1)
+  let registered = link.pending.with_lock(fn(pending) {
+    if pending.closed { return false }
+    pending.calls.set(id, ch)
+    true
+  })
+  if !registered { return None }
+  let msg = "\{op} \{id}\{args}\n".to_bytes()
+  match io.lock(link.writer, fn(token) { (token, io.send(link.conn, msg)) }) {
+    Ok(Ok(_)) => ()
+    _ => { let _ = remove(link, id); io.close(link.conn); return None }
+  }
+  match io.take(ch) {
+    Ok(reply) => reply
+    Err(_) => None
+  }
+}
+
+// Both RPCs must finish. A failed spawn or a missing response fails the
+// request rather than silently changing the parallel workload to serial.
+pub fn pair(
+  io : aio::Io, g : Option[Scope],
+  a : Pool, a_op : String, a_args : String,
+  b : Pool, b_op : String, b_args : String,
+) -> Option[(String, String)] {
+  let future = match io.concurrent(g, fn() { a.call(io, a_op, a_args) }) {
+    Ok(f) => f
+    Err(_) => return None
+  }
+  let second = b.call(io, b_op, b_args)
+  let first = io.wait(future)
+  Some((first?, second?))
+}

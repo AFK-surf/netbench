@@ -1,0 +1,175 @@
+import "aio"
+import "json"
+import "wire"
+
+struct Counts {
+  buckets : ImmArray[Mutex[Map[String, Int64]]]
+}
+
+fn counts() -> Counts {
+  let buckets : Array[Mutex[Map[String, Int64]]] = []
+  for _ in 0..<32 { buckets.push(Mutex::new(Map::new())) }
+  Counts::{ buckets: ImmArray::from_array(buckets) }
+}
+
+fn auth(io : aio::Io, l : aio::Listener, c : aio::Conn, users : Counts) -> Unit {
+  let r = wire::reader(io, c)
+  while r.line() is Some(line) {
+    let args = line.split(" ")
+    if args.length() == 2 && args[0] == "QUIT" {
+      let _ = io.send(c, ("BYE " + args[1] + "\n").to_bytes())
+      io.close_listener(l)
+      return
+    }
+    if args.length() != 4 || args[0] != "AUTH" { return }
+    let user = args[2]
+    let bucket = users.buckets[(wire::fnv32(user) & 31L).to_int()]
+    let count = bucket.with_lock(fn(m) {
+      let n = m.get(user).unwrap_or(0L) + 1L
+      m.set(user, n)
+      n
+    })
+    let sig = wire::hex(wire::fnv32(user + ":" + args[3] + ":secret"), 8)
+    let reply = "AOK \{args[1]} \{count} \{sig}\n"
+    if io.send(c, reply.to_bytes()) is Err(_) { return }
+  }
+}
+
+// Identical hot loop for all three cases. With check_every=0 it runs as
+// one chunk. A short job never reaches a check at either tested interval.
+fn compute_work(io : aio::Io, seed : Int64, iters : Int64, check_every : Int64) -> Option[Int64] {
+  let mut h = (seed ^ 0x9E3779B9L) & 0xFFFFFFFFL
+  let mut i = 0L
+  while i < iters {
+    let end = if check_every > 0L { i + check_every.min(iters - i) } else { iters }
+    while i < end {
+      let t = (h * 1664525L + 1013904223L) & 0xFFFFFFFFL
+      h = (t ^ ((h >> 13L) & 0x7FFFFL) ^ (i & 0xFFFFFFFFL)) & 0xFFFFFFFFL
+      i = i + 1L
+    }
+    if i < iters && io.check() is Err(_) { return None }
+  }
+  Some(h)
+}
+
+fn respond(io : aio::Io, c : aio::Conn, lock : aio::Lock[Unit], msg : String) -> Unit {
+  match io.lock(lock, fn(token) { (token, io.send(c, msg.to_bytes())) }) {
+    Ok(Ok(_)) => ()
+    _ => io.close(c)
+  }
+}
+
+// One task per WORK, so another request on the same TCP stream may
+// finish first. Serialize complete responses, leaving the CPU work free.
+fn backend(io : aio::Io, l : aio::Listener, c : aio::Conn, check_every : Int64) -> Unit {
+  let r = wire::reader(io, c)
+  let lock = aio::Lock::new(())
+  io.group(fn(g) {
+    while r.line() is Some(line) {
+      let args = line.split(" ")
+      if args.length() == 2 && args[0] == "QUIT" {
+        respond(io, c, lock, "BYE " + args[1] + "\n")
+        io.close_listener(l)
+        return
+      }
+      if args.length() != 5 || args[0] != "WORK" { return }
+      let id = args[1]
+      let seed = args[3].to_int64().unwrap_or(-1L)
+      let iters = args[4].to_int64().unwrap_or(-1L)
+      if seed < 0L || iters < 0L { return }
+      let task = io.concurrent(g, fn() {
+        match compute_work(io, seed, iters, check_every) {
+          Some(d) => respond(io, c, lock, "WOK \{id} \{d}\n")
+          None => io.close(c)
+        }
+      })
+      if task is Err(_) { io.close(c); return }
+    }
+  })
+}
+
+struct Services {
+  auth : wire::Pool
+  b0 : wire::Pool
+  b1 : wire::Pool
+}
+
+fn query(io : aio::Io, g : Option[Scope], svc : Services, j : json::JsonValue) -> Option[String] {
+  let user = json::as_str(json::obj_get(j, "user")?)?
+  let token = json::as_str(json::obj_get(j, "token")?)?
+  let kind = json::as_str(json::obj_get(j, "kind")?)?
+  let seed = json::as_int(json::obj_get(j, "seed")?)?
+  let iters = json::as_int(json::obj_get(j, "iters")?)?
+  let worker = if (seed & 1L) == 0L { svc.b0 } else { svc.b1 }
+  let (auth_reply, work_reply) = wire::pair(
+    io, g, svc.auth, "AUTH", " \{user} \{token}", worker, "WORK", " \{kind} \{seed} \{iters}",
+  )?
+  let a = auth_reply.split(" ")
+  let b = work_reply.split(" ")
+  if a.length() != 4 || a[0] != "AOK" || b.length() != 3 || b[0] != "WOK" { return None }
+  Some("{\"ok\":true,\"count\":\{a[2]},\"sig\":\"\{a[3]}\",\"digest\":\{b[2]}}")
+}
+
+fn gateway(io : aio::Io, l : aio::Listener, c : aio::Conn, svc : Services) -> Unit {
+  let r = wire::reader(io, c, capacity=8192)
+  io.group(fn(g) {
+    while r.request() is Some((method, path, body)) {
+      if method == "POST" && path == "/shutdown" {
+        for p in [svc.auth, svc.b0, svc.b1] {
+          if !p.call(io, "QUIT", "").unwrap_or("").starts_with("BYE ") { return }
+        }
+        let _ = wire::reply(io, c, "BYE", close=true)
+        io.close_listener(l)
+        return
+      }
+      if method != "POST" || path != "/api/v1/query" {
+        if !wire::reply(io, c, "", status="404 Not Found") { return }
+        continue
+      }
+      match json::parse(body) {
+        Ok(j) => match query(io, g, svc, j) {
+          Some(s) => if !wire::reply(io, c, s, as_json=true) { return }
+          None => return
+        }
+        Err(_) => if !wire::reply(io, c, "", status="400 Bad Request") { return }
+      }
+    }
+  })
+}
+
+pub fn main(w : World) -> Int {
+  let args = world_args(w)
+  if args.length() < 5 {
+    io_eprintln(w, "usage: gateway_mesh auth|backend|gateway <port> <workers> <ready> [check_every | auth b0 b1]")
+    return 2
+  }
+  let role = args[1]
+  let port = args[2].to_int().unwrap_or(0)
+  let workers = args[3].to_int().unwrap_or(0)
+  let check_every = if role == "backend" && args.length() > 5 {
+    args[5].to_int64().unwrap_or(-1L)
+  } else { 0L }
+  if port <= 0 || workers <= 0 || check_every < 0L { return 2 }
+  wire::run(w, role, workers, check_every, fn(io, g) {
+    if role == "auth" {
+      let users = counts()
+      return wire::serve(w, io, g, port, args[4], fn(group, l, c) {
+        io.concurrent(group, fn() { auth(io, l, c, users) })
+      })
+    }
+    if role == "backend" {
+      return wire::serve(w, io, g, port, args[4], fn(group, l, c) {
+        io.concurrent(group, fn() { backend(io, l, c, check_every) })
+      })
+    }
+    if role != "gateway" || args.length() != 8 { return Err(aio::IoError::Invalid) }
+    let svc = Services::{
+      auth: wire::dial(io, g, args[5].to_int().unwrap_or(0), workers)?,
+      b0: wire::dial(io, g, args[6].to_int().unwrap_or(0), workers)?,
+      b1: wire::dial(io, g, args[7].to_int().unwrap_or(0), workers)?,
+    }
+    wire::serve(w, io, g, port, args[4], fn(group, l, c) {
+      io.concurrent(group, fn() { gateway(io, l, c, svc) })
+    })
+  })
+}
