@@ -1,0 +1,143 @@
+import "aio"
+
+// Each OS process owns one Io. Refuse to measure an accidental fallback.
+pub fn run(
+  w : World,
+  role : String,
+  workers : Int,
+  check_every : Int64,
+  start : (aio::Io, Option[Scope]) -> Result[Unit, aio::IoError],
+) -> Int {
+  let io = match aio::Io::open(w, backend=aio::Backend::Fibers, cores=workers) {
+    Ok(x) => x
+    Err(e) => { io_eprintln(w, role + " open: " + e.message()); return 1 }
+  }
+  let info = io.info()
+  if info.backend != aio::Backend::Fibers {
+    io_eprintln(w, "expected fibers: " + info.reason)
+    let _ = io.shutdown()
+    return 1
+  }
+  io_eprintln(w, "role=\{role} backend=fibers cores=\{workers} check_every=\{check_every} reason=\{info.reason}")
+  let r = io.group(fn(g) {
+    let result = start(io, g)
+    io.cancel_group(g)
+    result
+  })
+  let end = io.shutdown()
+  if r is Err(e) { io_eprintln(w, role + ": " + e.message()); return 1 }
+  if end is Err(e) { io_eprintln(w, role + " shutdown: " + e.message()); return 1 }
+  0
+}
+
+// A control request closes the listener only after its reply is sent.
+pub fn serve(
+  w : World,
+  io : aio::Io,
+  g : Option[Scope],
+  port : Int,
+  ready : String,
+  launch : (Option[Scope], aio::Listener, aio::Conn) -> Result[aio::Future[Unit], aio::IoError],
+) -> Result[Unit, aio::IoError] {
+  let listener = io.listen("127.0.0.1", port)?
+  if fs_write(w, ready, "READY\n") is Err(_) { return Err(aio::IoError::Invalid) }
+  while true {
+    match io.accept(listener) {
+      Ok(c) => {
+        let _ = launch(g, listener, c)?
+      }
+      Err(aio::IoError::Closed) => break
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(())
+}
+
+pub fn fnv32(s : String) -> Int64 {
+  let mut h = 2166136261L
+  for i in 0..<s.length() {
+    h = ((h ^ s.code_unit_at(i).to_int64()) * 16777619L) & 0xffffffffL
+  }
+  h
+}
+
+pub fn hex(h : Int64, digits : Int) -> String {
+  let s = StringBuilder::with_capacity(digits)
+  let mut shift = (digits - 1) * 4
+  while shift >= 0 {
+    let nib = ((h >> shift.to_int64()) & 15L).to_int()
+    s.write_byte((if nib < 10 { 48 + nib } else { 87 + nib }).to_byte())
+    shift = shift - 4
+  }
+  s.to_string()
+}
+
+// The harness uses short ASCII frames and fixed Content-Length bodies.
+// Keep any following request in the buffer, including across partial reads.
+pub struct Reader {
+  priv io : aio::Io
+  priv conn : aio::Conn
+  priv buf : Bytes
+  priv mut pos : Int
+  priv mut end : Int
+}
+
+pub fn reader(io : aio::Io, conn : aio::Conn, capacity~ : Int = 32768) -> Reader {
+  Reader::{ io: io, conn: conn, buf: Bytes::new(capacity), pos: 0, end: 0 }
+}
+
+fn fill(r : Reader) -> Bool {
+  let left = r.end - r.pos
+  if left == r.buf.length() { return false }
+  if left > 0 && r.pos > 0 { r.buf.blit_to(r.buf, r.pos, 0, left) }
+  r.pos = 0
+  r.end = left
+  match r.io.recv(r.conn, r.buf, from=left) {
+    Ok(n) => { r.end = left + n; n > 0 }
+    Err(_) => false
+  }
+}
+
+pub fn Reader::line(r : Reader) -> Option[String] {
+  while true {
+    let i = simd_find_byte_bytes(r.buf, r.pos, r.end, 10)
+    if i >= 0 {
+      let end = if i > r.pos && r.buf[i - 1] == b'\r' { i - 1 } else { i }
+      let s = r.buf.view(r.pos, end).to_string()
+      r.pos = i + 1
+      return Some(s)
+    }
+    if !fill(r) { return None }
+  }
+  None
+}
+
+pub fn Reader::request(r : Reader) -> Option[(String, String, String)] {
+  let parts = r.line()?.split(" ")
+  if parts.length() != 3 { return None }
+  let mut n = 0
+  while true {
+    let header = r.line()?
+    if header.length() == 0 { break }
+    if header.starts_with("Content-Length:") || header.starts_with("content-length:") {
+      n = header.slice(15, header.length()).trim().to_int()?
+    }
+  }
+  if n < 0 || n > r.buf.length() { return None }
+  while r.end - r.pos < n {
+    if !fill(r) { return None }
+  }
+  let body = r.buf.view(r.pos, r.pos + n).to_string()
+  r.pos = r.pos + n
+  Some((parts[0], parts[1], body))
+}
+
+pub fn reply(
+  io : aio::Io, c : aio::Conn, body : String,
+  status~ : String = "200 OK", close~ : Bool = false, as_json~ : Bool = false,
+) -> Bool {
+  let mime = if as_json { "Content-Type: application/json\r\n" } else { "" }
+  let keep = if close { "close" } else { "keep-alive" }
+  let response = "HTTP/1.1 \{status}\r\n\{mime}Content-Length: \{body.length()}\r\nConnection: \{keep}\r\n\r\n\{body}"
+  io.send(c, response.to_bytes()) is Ok(_)
+}

@@ -1,0 +1,45 @@
+pion-native 9ec636c3c3bdd34d5fc96a1eb14a449f2a91808b
+netbench base and toolchain (paths shortened)
+Sat Dec 26 10:24:24 AM UTC 2026
+a74114028b2982402ef1be4eb6337ef6e7d9ea2f
+pionc 0.1.0 (amd64_sysv, abi pionc-v0.50, self-hosted) git_rev=d30f82ae197dc7b76c1d717b56c260d84635e8c0 compiler_id=v1:168e525d22b7aabc4daa459e779289b606d18f76d91f1f48a6693f59a12478d5:25274d7f3244d7fd6045bd90391bbf1b9f6040c8d90a506c0cec8e1617785e3b qbe_src_id=3a54a3c697ff4125ee06374d2d0ba796e0523ca85358b6960acf8233110ba3de
+Debian LLD 19.1.7 (compatible with GNU linkers)
+go version go1.24.4 linux/amd64
+cc (Debian 14.2.0-19) 14.2.0
+Linux 6.12.122+deb13-amd64 x86_64
+io_uring_disabled=0
+4eee46a0bfcf83700eb62eec475327331f8dc1a274e4c1d2ded86ce620ff45b5  bin/pionc
+92275172c063d6412f2bba213feb6f535c363a9a44c9311954b6f9ce56f472f5  bin/qbe
+3cd9636bb9f0c7cde9497fe7c2ad55f84f4b974763305ef61e55026f78b4de5f  lib/libpionrt.a
+go_build_kv_cluster_ms=339 size=3314404 stripped=2183460
+go_build_gateway_mesh_ms=122 size=3850659 stripped=2543908
+pion_build_kv_cluster_ms=28 size=71464 stripped=59544
+pion_build_gateway_mesh_ms=27 size=95680 stripped=79984
+0efdd01b81dd162f2b09fa03f343beb0daafb945db52c61f58ce007668e934c6  harness/bench_kv
+1c8f58f6a2db4043ea7563ec184fc8cf8d422f4af922e0302c83709ff6c62fe0  harness/bench_gateway
+0883988d96db3c71559acca15769efc4678533cb06f86f68ad5eb67656f930c4  harness/rss_wrap
+dc35775090aaaac3b3da7f7a9b2156b9f1e3a50bdb416c3d7503769f08d55c07  harness/cpu_burner
+d79c20b44b5ab1739c946476dbfe8511a786dd68e34033b6f75315e5f7537ed9  impl/pion/bin/gateway_mesh
+730a46ea03432f669ab66c274d30beb8adc476303c96e5e3284f1693774bbd55  impl/pion/bin/gateway_mesh.stripped
+2c2772bae2ff20f3195890b8550d4c32c71d8e215d52a281a36b309351fd2f67  impl/pion/bin/kv_cluster
+09f3f11592bc068d655b47feda9199971d334e3a3a33086a87e199baff203ed9  impl/pion/bin/kv_cluster.stripped
+33ad66783148fc1ed2159e1fce8eb31b295f5d465e3d02a553700dccd10859b9  impl/go/bin/gateway_mesh
+013d386bfec0aeaa75bb936879a343f73749d3a29dde0d605a689f11e1a23a5a  impl/go/bin/gateway_mesh.stripped
+b840f27956b8a72bab3bde8d0762a16938f3a4cd7174029628bc0c04e58eb04c  impl/go/bin/kv_cluster
+6b19b8d78ada24b0836d1c1a9083d928f09b62fdc3f43387e0d3c2401297b75d  impl/go/bin/kv_cluster.stripped
+pion_aio (nm and SHA-256 follow each build pair)
+cpu_before=19.327% waited=2s
+pion_aio_build_kv_cluster_ms=1568 size=127800 stripped=102472
+pion_aio_build_gateway_mesh_ms=80 size=149760 stripped=121064
+000000000001222e T pion_aio_check
+0000000000010fd2 T pion_aio_open
+0000000000014eed T pion_rc_new_tid
+000000000001527e T pion_rc_set_tid
+e06ab27296c0f2ddd293fa333f7fc97abf99010c7a386014b7b4e31636cf41f9  impl/pion_aio/bin/kv_cluster
+e4e57e76ee9e5e09c1a2bd15d68e10d490801476ffcee3949822f46ff051cc54  impl/pion_aio/bin/kv_cluster.stripped
+0000000000016129 T pion_aio_check
+0000000000014ecd T pion_aio_open
+000000000001918d T pion_rc_new_tid
+000000000001951e T pion_rc_set_tid
+6e1ecc5bae322882dcc599e7e0584d3582859c4f3ff3da96ad1b373b7559aa52  impl/pion_aio/bin/gateway_mesh
+63702f4369e68b93fee3ea266cac3ef92593a79c389da71892fe4c67d83f874f  impl/pion_aio/bin/gateway_mesh.stripped

@@ -6,6 +6,7 @@ harness/rss_wrap
 harness/cpu_burner
 impl/go/bin/
 impl/pion/bin/
+impl/pion_aio/bin/
 impl/elixir/ebin/
 impl/elixir/bin_aot/
 impl/elixir/.beamc-cache/

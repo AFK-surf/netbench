@@ -1,0 +1,11 @@
+[package]
+name = "gateway_mesh"
+version = "0.1.0"
+
+[dependencies]
+wire = { path = "../wire" }
+aio = { git = "https://github.com/AFK-surf/pion-native.git", rev = "9ec636c3c3bdd34d5fc96a1eb14a449f2a91808b", subdir = "packages/aio" }
+json = { git = "https://github.com/AFK-surf/pion", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/json" }
+
+[native]
+allow_deps = ["aio"]

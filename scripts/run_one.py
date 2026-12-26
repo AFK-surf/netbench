@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Unified multi-process distributed cluster runner for netbench.
-Launches all nodes of a scenario for a given runtime (beam | beamc | go | pion | node | bun),
+Launches all nodes of a scenario for a given runtime (beam | beamc | go | pion | pion_aio | node | bun),
 enforces strict CLI flags with canonical --regime normal|oversub4c,
 waits deterministically for ready files, executes the neutral C load harness,
 collects exact per-node kernel Peak RSS (os.wait4 ru_maxrss) + harness JSON +
@@ -23,7 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 VALID_SCENARIOS = ("kv_cluster", "pubsub_mesh", "raft_log", "gateway_mesh", "gateway_mesh_hol")
-VALID_RUNTIMES = ("beam", "beamc", "go", "pion", "node", "bun")
+VALID_RUNTIMES = ("beam", "beamc", "go", "pion", "pion_aio", "node", "bun")
 VALID_REGIMES = ("normal", "oversub4c")
 
 OVERSUB_CLUSTER_CPUSET = "0-3"
@@ -82,10 +82,8 @@ def impl_scenario_name(scenario: str) -> str:
 
 def sut_binary_path(runtime: str, scenario: str) -> Path:
     impl_sc = impl_scenario_name(scenario)
-    if runtime == "go":
-        return ROOT / "impl" / "go" / "bin" / impl_sc
-    elif runtime == "pion":
-        return ROOT / "impl" / "pion" / "bin" / impl_sc
+    if runtime in ("go", "pion", "pion_aio"):
+        return ROOT / "impl" / runtime / "bin" / impl_sc
     elif runtime == "beamc":
         return ROOT / "impl" / "elixir" / "bin_aot" / impl_sc
     elif runtime == "beam":
@@ -110,9 +108,8 @@ def node_cmd(runtime: str, scenario: str, args: list[str], workers: int) -> tupl
         env["GOMAXPROCS"] = str(workers)
         bin_path = ROOT / "impl" / "go" / "bin" / impl_sc
         return [str(bin_path)] + args, env
-    elif runtime == "pion":
-        bin_path = ROOT / "impl" / "pion" / "bin" / impl_sc
-        return [str(bin_path)] + args, env
+    elif runtime in ("pion", "pion_aio"):
+        return [str(sut_binary_path(runtime, scenario))] + args, env
     elif runtime == "beamc":
         env["BEAMRT_SCHEDULERS"] = str(workers)
         bin_path = ROOT / "impl" / "elixir" / "bin_aot" / impl_sc
@@ -220,7 +217,29 @@ def rel_or_abs(path: Path) -> str:
         return str(path.resolve())
 
 
-def run_scenario(scenario: str, runtime: str, workers: int = 4, quick: bool = False, regime: str = "normal"):
+def aio_info(nodes, workers: int, check_every: int) -> dict:
+    """Verify the running Linux nodes before the timed part."""
+    info = {}
+    for name, wrapper, _, err, _ in nodes:
+        # rss_wrap has exactly one child, the process that owns the rings.
+        pid = wrapper.pid
+        child, = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+        rings = 0
+        for fd in Path(f"/proc/{child}/fd").iterdir():
+            try:
+                rings += os.readlink(fd) == "anon_inode:[io_uring]"
+            except FileNotFoundError:
+                continue  # A transient fd closed during enumeration.
+        line = Path(err.name).read_text().splitlines()[0]
+        interval = check_every if name.startswith("backend") else 0
+        if not rings or f" backend=fibers cores={workers} check_every={interval} " not in line:
+            raise RuntimeError(f"{name}: unexpected aio backend ({rings} rings, {line})")
+        info[name] = {"io_info": line, "io_uring_fds": rings}
+    return info
+
+
+def run_scenario(scenario: str, runtime: str, workers: int = 4, quick: bool = False,
+                 regime: str = "normal", aio_check_every: int = 0, audit_nodes: bool = False):
     if scenario not in VALID_SCENARIOS:
         raise ValueError(f"unknown scenario: {scenario!r} (valid: {', '.join(VALID_SCENARIOS)})")
     if runtime not in VALID_RUNTIMES:
@@ -229,6 +248,12 @@ def run_scenario(scenario: str, runtime: str, workers: int = 4, quick: bool = Fa
         raise ValueError(f"unknown regime: {regime!r} (valid: {', '.join(VALID_REGIMES)})")
     if workers < 1:
         raise ValueError(f"workers must be >= 1, got {workers}")
+    if runtime == "pion_aio" and impl_scenario_name(scenario) not in ("kv_cluster", "gateway_mesh"):
+        raise ValueError(f"pion_aio does not implement {scenario}")
+    if aio_check_every < 0 or aio_check_every > 2**63 - 1:
+        raise ValueError("--aio-check-every must be a nonnegative int64")
+    if aio_check_every and (runtime != "pion_aio" or impl_scenario_name(scenario) != "gateway_mesh"):
+        raise ValueError("--aio-check-every requires a pion_aio gateway scenario")
 
     sut_bin = sut_binary_path(runtime, scenario)
     if not sut_bin.is_file():
@@ -324,9 +349,10 @@ def run_scenario(scenario: str, runtime: str, workers: int = 4, quick: bool = Fa
                     arf = tmp / "auth.ready"
                     b0rf = tmp / "b0.ready"
                     b1rf = tmp / "b1.ready"
+                    b_extra = [str(aio_check_every)] if runtime == "pion_aio" else []
                     nodes.append(spawn_node("auth", runtime, scenario, ["auth", str(p_auth), str(workers), str(arf)], workers, tmp, cpuset=cluster_pin))
-                    nodes.append(spawn_node("backend0", runtime, scenario, ["backend", str(p_b0), str(workers), str(b0rf)], workers, tmp, cpuset=cluster_pin))
-                    nodes.append(spawn_node("backend1", runtime, scenario, ["backend", str(p_b1), str(workers), str(b1rf)], workers, tmp, cpuset=cluster_pin))
+                    nodes.append(spawn_node("backend0", runtime, scenario, ["backend", str(p_b0), str(workers), str(b0rf)] + b_extra, workers, tmp, cpuset=cluster_pin))
+                    nodes.append(spawn_node("backend1", runtime, scenario, ["backend", str(p_b1), str(workers), str(b1rf)] + b_extra, workers, tmp, cpuset=cluster_pin))
                     for rf in [arf, b0rf, b1rf]:
                         wait_file(rf, ready_timeout, [(n, p) for n, p, _, _, _ in nodes])
                     grf = tmp / "gw.ready"
@@ -351,6 +377,9 @@ def run_scenario(scenario: str, runtime: str, workers: int = 4, quick: bool = Fa
                         f"cluster cpuset verification failed: expected {{{OVERSUB_CLUSTER_CPUSET}}}, got {observed_cluster_cpusets}"
                     )
 
+                if runtime == "pion_aio":
+                    backend_info = aio_info(nodes, workers, aio_check_every)
+
                 if not harness_bin.is_file():
                     raise FileNotFoundError(f"harness binary not found: {harness_bin}")
                 harness_sha = sha256_file(harness_bin)
@@ -359,7 +388,14 @@ def run_scenario(scenario: str, runtime: str, workers: int = 4, quick: bool = Fa
                 hres = subprocess.run(exec_hcmd, capture_output=True, text=True, timeout=180)
 
                 burners_alive = sum(1 for b in burners if b.poll() is None)
+                if audit_nodes:
+                    # Only the wrappers (which wait4 their nodes) are reaped
+                    # here. The harness has exited and burners are still live.
+                    import resource
+                    before = resource.getrusage(resource.RUSAGE_CHILDREN)
                 rss_kb = wait_and_rss(nodes, timeout=8.0)
+                if audit_nodes:
+                    after = resource.getrusage(resource.RUSAGE_CHILDREN)
 
                 if regime == "oversub4c" and burners_alive != OVERSUB_BURNERS:
                     raise RuntimeError(
@@ -394,18 +430,24 @@ def run_scenario(scenario: str, runtime: str, workers: int = 4, quick: bool = Fa
                 data["node_rss_kb"] = rss_kb
                 data["total_rss_kb"] = sum(rss_kb.values())
                 data["total_rss_mb"] = round(sum(rss_kb.values()) / 1024.0, 2)
+                if audit_nodes or runtime == "pion_aio":
+                    for name, p, *_ in nodes:
+                        if p.returncode != 0 or rss_kb[name] <= 0:
+                            raise RuntimeError(f"{name} exited with rc={p.returncode}, RSS={rss_kb[name]}")
+                if audit_nodes:
+                    data["node_exit"] = {name: p.returncode for name, p, *_ in nodes}
+                    data["cluster_usage"] = {
+                        field: getattr(after, field) - getattr(before, field)
+                        for field in ("ru_utime", "ru_stime", "ru_nvcsw", "ru_nivcsw")
+                    }
+                if runtime == "pion_aio":
+                    data["aio_check_every"] = aio_check_every
+                    data["aio_nodes"] = backend_info
                 print(json.dumps(data))
             except Exception as e:
-                for name, p, out_f, err_f, _ in nodes:
-                    try:
-                        p.kill()
-                    except Exception:
-                        pass
-                    try:
-                        out_f.close()
-                        err_f.close()
-                    except Exception:
-                        pass
+                # Let rss_wrap forward SIGTERM and reap its child on startup failure.
+                wait_and_rss(nodes, timeout=0)
+                for name, *_ in nodes:
                     ep = tmp / f"{name}.err"
                     if ep.exists():
                         txt = ep.read_text(errors="replace").strip()
@@ -436,7 +478,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         description="Run one netbench distributed cluster scenario under a verified regime.",
     )
     parser.add_argument("scenario", choices=VALID_SCENARIOS, help="Benchmark scenario")
-    parser.add_argument("runtime", choices=VALID_RUNTIMES, help="Runtime implementation")
+    # Keep the original SCENARIO RUNTIME [WORKERS] syntax, including the
+    # optional positional worker count when --runtime is used instead.
+    if not any(arg == "--runtime" or arg.startswith("--runtime=") for arg in argv):
+        parser.add_argument("runtime", choices=VALID_RUNTIMES, help="Runtime implementation")
+    parser.add_argument("--runtime", choices=VALID_RUNTIMES, help="Alternative to positional runtime")
+    parser.add_argument("--aio-check-every", type=int, default=0,
+                        help="pion_aio gateway backend iterations between io.check() calls (default: off)")
+    parser.add_argument("--audit-nodes", action="store_true",
+                        help="Require clean node exits and record cluster CPU and context switches")
     parser.add_argument("workers", nargs="?", type=int, default=4, help="Workers/schedulers per node (default: 4)")
     parser.add_argument("--quick", action="store_true", help="Run reduced request/message smoke workload")
     parser.add_argument(
@@ -445,7 +495,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default="normal",
         help="Execution regime: normal (unpinned) or oversub4c (cluster+4 burners on cores 0-3, harness on cores 4-7)",
     )
-    ns = parser.parse_args(argv)
+    ns = parser.parse_intermixed_args(argv)
     if ns.workers < 1:
         parser.error(f"workers must be >= 1, got {ns.workers}")
     return ns
@@ -453,4 +503,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 if __name__ == "__main__":
     ns = parse_args(sys.argv[1:])
-    run_scenario(ns.scenario, ns.runtime, ns.workers, ns.quick, ns.regime)
+    try:
+        run_scenario(ns.scenario, ns.runtime, ns.workers, ns.quick, ns.regime,
+                     ns.aio_check_every, ns.audit_nodes)
+    except ValueError as error:
+        sys.exit(str(error))

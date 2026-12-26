@@ -1,0 +1,14 @@
+cpu_before=27.335% waited=0s
+go C=1 {'reqs': 10000, 'errors': 0, 'puts': 2046, 'gets': 7954, 'digest': '661:e85153a868fecf,668:83fb1712ec7e0d,671:6baa44ba8480c2', 'resp_hash': '76a116e10aec1c55'}
+go 256 disjoint keys 167:15b25bdc8981bb,175:dbe722c44b0fea,170:ce557918c28e51
+go check_every=0 gateway count, signature and digests OK
+pion C=1 {'reqs': 10000, 'errors': 0, 'puts': 2046, 'gets': 7954, 'digest': '661:e85153a868fecf,668:83fb1712ec7e0d,671:6baa44ba8480c2', 'resp_hash': '76a116e10aec1c55'}
+pion 256 disjoint keys 167:15b25bdc8981bb,175:dbe722c44b0fea,170:ce557918c28e51
+pion check_every=0 gateway count, signature and digests OK
+pion_aio C=1 {'reqs': 10000, 'errors': 0, 'puts': 2046, 'gets': 7954, 'digest': '661:e85153a868fecf,668:83fb1712ec7e0d,671:6baa44ba8480c2', 'resp_hash': '76a116e10aec1c55'}
+pion_aio 256 disjoint keys 167:15b25bdc8981bb,175:dbe722c44b0fea,170:ce557918c28e51
+pion_aio check_every=0 gateway count, signature and digests OK
+pion_aio check_every=32768 gateway count, signature and digests OK
+pion_aio check_every=65536 gateway count, signature and digests OK
+{'cpu_busy_pct': 23.3448, 'load1': 16.15673828125, 'gate_seconds': 2.0}
+pion_aio W=2 parallel fan-out, delayed ACK, wrong ACK and EOF OK
