@@ -18,16 +18,18 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import run_one
 
-BASE = [("go", 0), ("pion", 0), ("pion_aio", 0)]
+REFERENCES = ["go", "pion", "beamc"]
+BASE = [(runtime, 0) for runtime in REFERENCES + ["pion_aio"]]
 SCENARIOS = ["kv_cluster", "gateway_mesh", "gateway_mesh_hol"]
 REGIMES = ["normal", "oversub4c"]
 USAGE = ("ru_utime", "ru_stime", "ru_nvcsw", "ru_nivcsw")
 
 
-def plan(rounds):
+def plan(rounds, *, normal_only=False):
     """Rotate the first implementation, scenario, and pinning regime across rounds."""
+    regimes = ["normal"] if normal_only else REGIMES
     for r in range(rounds):
-        for regime in REGIMES[::1 if r % 2 == 0 else -1]:
+        for regime in regimes[::1 if r % 2 == 0 else -1]:
             for i in range(len(SCENARIOS)):
                 scenario = SCENARIOS[(r + i) % len(SCENARIOS)]
                 variants = BASE
@@ -61,6 +63,17 @@ def gate(deadline):
     return None, None
 
 
+def sources(runtime, app):
+    if runtime == "beamc":
+        return [ROOT / "impl/elixir/lib" / f"{app}.ex"]
+    if runtime == "go":
+        return [ROOT / "impl/go/cmd" / app / "main.go"]
+    paths = [ROOT / "impl" / runtime / app / "src/main.pion"]
+    if runtime == "pion_aio":
+        paths += sorted((HERE / "wire/src").glob("*.pion"))
+    return paths
+
+
 def version():
     revisions = set()
     for name in ["kv_cluster", "gateway_mesh", "wire"]:
@@ -70,8 +83,9 @@ def version():
         revisions.add(rev)
         revisions.add(tomllib.loads((pkg / "pion.toml").read_text())["dependencies"]["aio"]["rev"])
     sha, = revisions
-    files = [ROOT / "scripts/run_one.py", *sorted(HERE.glob("*/src/*.pion"))]
-    digest = hashlib.sha256(b"".join(p.read_bytes() for p in files)).hexdigest()
+    files = {path for runtime, _ in BASE for app in SCENARIOS[:2] for path in sources(runtime, app)}
+    files.add(ROOT / "scripts/run_one.py")
+    digest = hashlib.sha256(b"".join(p.read_bytes() for p in sorted(files))).hexdigest()
     return dict(pion_native_sha=sha, source_sha256=digest)
 
 
@@ -123,7 +137,7 @@ def validate(row, expected):
             raise ValueError("invalid heavy latency distribution")
 
 
-def expected_for(key, metadata, *, cpus=None, hashes=None):
+def expected_for(key, metadata, *, cpus=None, hashes=None, root=ROOT):
     r, regime, scenario, runtime, interval = key
     pinned = regime == "oversub4c"
     harness = "bench_kv" if scenario == "kv_cluster" else "bench_gateway"
@@ -132,7 +146,7 @@ def expected_for(key, metadata, *, cpus=None, hashes=None):
     driver = f"harness/{harness}"
 
     def sha(path):
-        return hashes[path] if hashes is not None else run_one.sha256_file(ROOT / path)
+        return hashes[path] if hashes is not None else run_one.sha256_file(root / path)
 
     return dict(**metadata, round=r, regime=regime, scenario=scenario, runtime=runtime,
                 interval=interval, errors=0, workers_per_node=4, burners_alive=4 if pinned else 0,
@@ -188,16 +202,21 @@ def check_usage(row, per_node):
                 raise ValueError(f"node {key} does not add up to cluster usage")
 
 
-def collect(out, rounds, seconds, per_node=False, max_wait=None):
+def collect(out, rounds, seconds, per_node=False, max_wait=None, *, normal_only=False):
     metadata = version()
+    order = [(key, ROOT, metadata) for key in plan(rounds, normal_only=normal_only)]
+    collect_runs(out, order, seconds, per_node=per_node, max_wait=max_wait)
+
+
+def collect_runs(out, order, seconds, *, per_node=False, max_wait=None):
+    """Apply the same gate, runner and audit to each scheduled binary tree."""
     deadline = time.monotonic() + seconds
-    order = list(plan(rounds))
     existing = out.read_text().splitlines() if out.exists() else []
     if len(existing) > len(order):
         raise ValueError("more results than planned")
-    for i, key in enumerate(order):
+    for i, (key, root, metadata) in enumerate(order):
         r, regime, scenario, runtime, interval = key
-        expected = expected_for(key, metadata)
+        expected = expected_for(key, metadata, root=root)
         if i < len(existing):
             row = json.loads(existing[i])
             validate(row, expected)
@@ -214,7 +233,7 @@ def collect(out, rounds, seconds, per_node=False, max_wait=None):
         if per_node:
             row = per_node_run(argv)
         else:
-            cmd = [sys.executable, ROOT / "scripts/run_one.py", *argv]
+            cmd = [sys.executable, root / "scripts/run_one.py", *argv]
             result = subprocess.check_output(cmd, text=True)
         after = cpu_times()
         time.sleep(0.5)
@@ -233,7 +252,9 @@ def collect(out, rounds, seconds, per_node=False, max_wait=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path, help="JSONL path, resumes a verified prefix")
-    parser.add_argument("--rounds", type=int, default=7)
+    parser.add_argument("--rounds", type=int, default=12)
+    parser.add_argument("--normal-only", action="store_true",
+                        help="run only the unpinned schedule on hosts without CPUs 0-7")
     parser.add_argument("--per-node", action="store_true",
                         help="separate diagnostic file with user/system CPU and switches for each node")
     parser.add_argument("--seconds", type=int, default=360, help="time budget for starting new runs")
@@ -241,4 +262,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.rounds < 1 or args.seconds <= 0 or (args.max_wait is not None and args.max_wait <= 0):
         parser.error("rounds and time budgets must be positive")
-    collect(args.out, args.rounds, args.seconds, args.per_node, args.max_wait)
+    collect(args.out, args.rounds, args.seconds, args.per_node, args.max_wait, normal_only=args.normal_only)

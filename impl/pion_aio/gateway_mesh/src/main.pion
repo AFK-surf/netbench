@@ -52,23 +52,19 @@ fn compute_work(io : aio::Io, seed : Int64, iters : Int64, check_every : Int64) 
   Some(h)
 }
 
-fn respond(io : aio::Io, c : aio::Conn, lock : aio::Lock[Unit], msg : String) -> Unit {
-  match io.lock(lock, fn(token) { (token, io.send(c, msg.to_bytes())) }) {
-    Ok(Ok(_)) => ()
-    _ => io.close(c)
-  }
+fn respond(io : aio::Io, c : aio::Conn, msg : String) -> Unit {
+  if io.send(c, msg.to_bytes()) is Err(_) { io.close(c) }
 }
 
 // One task per WORK, so another request on the same TCP stream may
-// finish first. Serialize complete responses, leaving the CPU work free.
+// finish first. aio keeps each reply whole when these tasks send together.
 fn backend(io : aio::Io, l : aio::Listener, c : aio::Conn, check_every : Int64) -> Unit {
   let r = wire::reader(io, c)
-  let lock = aio::Lock::new(())
   io.group(fn(g) {
     while r.line() is Some(line) {
       let args = line.split(" ")
       if args.length() == 2 && args[0] == "QUIT" {
-        respond(io, c, lock, "BYE " + args[1] + "\n")
+        respond(io, c, "BYE " + args[1] + "\n")
         io.close_listener(l)
         return
       }
@@ -79,7 +75,7 @@ fn backend(io : aio::Io, l : aio::Listener, c : aio::Conn, check_every : Int64) 
       if seed < 0L || iters < 0L { return }
       let task = io.concurrent(g, fn() {
         match compute_work(io, seed, iters, check_every) {
-          Some(d) => respond(io, c, lock, "WOK \{id} \{d}\n")
+          Some(d) => respond(io, c, "WOK \{id} \{d}\n")
           None => io.close(c)
         }
       })

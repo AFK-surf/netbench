@@ -42,6 +42,8 @@ def cluster(scenario, runtime, interval=0):
                 run_one.wait_file(ready, procs=[(n, p) for n, p, *_ in nodes])
             if runtime == "pion_aio":
                 run_one.aio_info(nodes, 4, interval)
+                if scenario == "gateway_mesh":
+                    verify_pipeline(ports[1])
             yield ports[-1]
             run_one.wait_and_rss(nodes)
             check([p.returncode for _, p, *_ in nodes], [0] * 4)
@@ -137,6 +139,32 @@ async def verify_parallel(runtime):
         print(runtime, "256 disjoint keys", digest)
 
 
+def verify_rpc(port, shard, links):
+    """Keep 16 calls outstanding per link, then reverse the replies on each stream."""
+    keys = [f"k{i:04}" for i in range(1000) if fnv(f"k{i:04}".encode(), 32) % 3 == shard]
+    clients = {}
+    with ExitStack() as stack:
+        for key in keys[:16 * len(links)]:
+            client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            stack.callback(client.close)
+            client.request("GET", "/kv/" + key)
+            clients[key] = client
+        seen = []
+        for link in links:
+            link.settimeout(5)
+            with link.makefile("rb") as stream:
+                calls = [stream.readline().split() for _ in range(16)]
+            for op, rid, key in reversed(calls):
+                check(op, b"G")
+                seen.append(key.decode())
+                link.sendall(b"V " + rid + b" " + key + b"\n")
+        check(sorted(seen), sorted(clients))
+        for key, client in clients.items():
+            response = client.getresponse()
+            check((response.status, response.read()), (200, key.encode()))
+    print("pion_aio 64 multiplexed GETs, reversed replies on four links OK")
+
+
 def verify_quorum():
     """Withhold both ACKs until both shards have the PUT. Then fail one link."""
     with tempfile.TemporaryDirectory(prefix="nb_quorum_") as tmp, ExitStack() as stack:
@@ -163,6 +191,7 @@ def verify_quorum():
                 return link, parts[1]
 
             primary = fnv(b"k0000", 32) % 3
+            verify_rpc(port, primary, peers[primary])
             for outcome in ("success", "wrong ACK", "EOF"):
                 with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
                     client.sendall(b"PUT /kv/k0000 HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc")
@@ -203,6 +232,22 @@ def work(seed, iters):
     return h
 
 
+def verify_pipeline(port):
+    """Many tasks reply on this one link. Each frame must arrive exactly once, in any order."""
+    frames, expected = [], []
+    for rid in range(1, 257):
+        kind, iters = ("H", 200000) if rid % 32 == 1 else ("F", 64)
+        frames.append(f"WORK {rid} {kind} {rid} {iters}\n".encode())
+        expected.append(f"WOK {rid} {work(rid, iters)}\n".encode())
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock, sock.makefile("rb") as stream:
+        sock.sendall(b"".join(frames))
+        received = [stream.readline() for _ in expected]
+        check(sorted(received), sorted(expected))
+        sock.shutdown(socket.SHUT_WR)
+        check(stream.read(), b"")
+    print("pion_aio 256 pipelined WORK replies on one backend link OK")
+
+
 def verify_gateway(runtime, interval):
     # The timed harness checks the work digest. Verify the other branch too,
     # including increasing counts on one connection and both backends.
@@ -226,7 +271,7 @@ def verify_gateway(runtime, interval):
 
 if __name__ == "__main__":
     expected = reference_kv()
-    for runtime in ("go", "pion", "pion_aio"):
+    for runtime in ("go", "pion", "beamc", "pion_aio"):
         verify_kv(runtime, expected)
         asyncio.run(verify_parallel(runtime))
         verify_gateway(runtime, 0)
