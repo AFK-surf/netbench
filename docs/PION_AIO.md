@@ -1,269 +1,165 @@
 # Linux Pion Fibers on KV and gateway
 
-**2026-12-27 · aio 0.13.1 · 4 vCPUs.** We updated the opt-in Fibers implementation and removed two application send locks. Both Pion implementations were rebuilt with Pion 0.2.0 for aio's closure ABI. This comparison is separate from the six-runtime daily suite.
+**2026-12-27 · aio `9728de52` · Pion `0.2.1` (`49b75114`) · 16-thread host + `taskset -c 0-3`.** We replaced the high-allocation Fibers hot paths with reusable byte writers, slice-based readers, and slot-pooled RPC multiplexing (`opt5_slim`), upgraded `aio` to [pion-native#663](https://github.com/AFK-surf/pion-native/pull/663) ([`9728de52`](https://github.com/AFK-surf/pion-native/commit/9728de52fd70d43db4e7bd1c1f24643a792bcb82)), fixed review correctness bugs (fragmented TCP line compaction, overflow-checked `Int64` parsing and RPC IDs, `8192 B` PUT body compaction/growth, flush-on-error batching, strict op/ACK validation, case-insensitive `Content-Length`, and safe `Call::abort` reclaim), and re-ran the full dual-topology benchmark with the fixed binaries. Both Pion implementations use the official Pion `v0.2.1` release (`49b75114`). This comparison is separate from the six-runtime daily suite (`a5f69ee`).
 
-[Full results](raw/pion_aio_79ca3d0/results.md) · [168 runs](raw/pion_aio_79ca3d0/formal.jsonl) · [204 paired comparisons](raw/pion_aio_79ca3d0/pairs.csv) · [Send controls](raw/pion_aio_79ca3d0/control.jsonl) · [Per-node data](raw/pion_aio_79ca3d0/nodes.jsonl) · [Build](raw/pion_aio_79ca3d0/build.log)
+[Full summary table](raw/pion_aio_9728de5/results.md) · [124 runs JSONL](raw/pion_aio_9728de5/final_bench.jsonl) · [Metadata & SHA-256](raw/pion_aio_9728de5/metadata.json) · [Verification log](raw/pion_aio_9728de5/verify.log) · [Previous 4-vCPU study (`79ca3d0`)](https://github.com/AFK-surf/netbench/blob/a5f69eef81a6bc61f9a6b18c0e416bddac2d4432/docs/PION_AIO.md)
 
 ## Findings
 
-* **KV favored Fibers on this host.** It served 35,318 requests/s, 13.3% above hand-written Pion. P99 fell from 24.50 to 19.56 ms. Fibers won 7 of 12 throughput pairs, tied 3 and lost 2. Its combined peak RSS rose from 8.84 to 16.92 MiB.
-* **Keep hand-written Pion as the gateway reference.** It had the highest median throughput in both gateway cases. With cooperative checks off, Fibers served 9.9% fewer requests/s in 4a and 14.9% fewer in 4b. In 4b, fast P99 was 56.74 ms with Fibers and 30.75 ms with hand-written Pion.
-* **Choose the check interval based on which requests can wait.** At 65,536 iterations per check, 4b fast P99 fell to 29.91 ms. Heavy P99 rose to 107.71 ms, compared with 61.33 ms with checks off and 48.29 ms for hand-written Pion. Every matched round showed this trade-off against checks off.
-* Fibers had higher median throughput than Go and beamc across all five configurations. With checks off in 4b, its fast P99 was higher than both. In every paired comparison its RSS was lower than Go and beamc and higher than hand-written Pion.
+* **KV is a decisive Fibers win on both topologies.** On 16 logical CPUs (6 alternating rounds, all 6/6 both-quiet), Fibers reached **399,671.6 req/s**, **+47.9%** by ratio of medians (**+38.5%** paired same-round, **6/0/0** W/T/L at a ±3% tie band) above hand-written Pion, **+88.3%** paired (**6/0/0**, **+88.3%** ratio of medians) above Go, and **+108.0%** paired (**6/0/0**) above beamc. KV P99 dropped from 3.54 to **1.69 ms** (−36.2% paired) and CPU time fell from 2.118 to **1.337 s** (−35.9% paired). Under `taskset -c 0-3` (4 rounds, 4/4 quiet), Fibers led hand-written Pion (**+21.4%** paired, **3/1/0**, P99 **−12.5%**, CPU **−22.0%**).
+* **Gateway 4a leads on throughput and median CPU, with noisy P99 tail on 16c and slightly higher P99 on 4c.** On 16 threads, Fibers served **185,392.0 req/s** versus **174,655.2** for hand-written Pion (**+6.1%** ratio of medians, **+8.0%** paired, **4/1/1**), with CPU **−10.2%** paired (`1.415` vs `1.598 s`). Fast P99 median delta was **−29.8%** (`2.34` vs `3.15 ms`), though per-round variance was wide (**[−43.3%..+148.1%]**: `r1–r4` improved −20.1% to −43.3% while `r5–r6` spiked to +148.1% and +142.1%). Heavy P99 median delta was **+6.5%** paired (group medians `3.40` vs `3.77 ms`; per-round range `[−47.8%..+131.9%]`). Against Go on 16 threads, Fibers was **+52.5%** paired (**6/0/0**; **+40.6%** ratio of medians; **+48.5%** on the 5/5 both-quiet pairs after excluding `go` r6's 82.5% post-run burst), P99 **−25.8%**, and RSS **−67.5%**. On `4c`, Fibers led throughput (**+5.9%** paired, **3/1/0**) and CPU (**−6.8%**), while fast P99 was **+6.7%** (`3.56` vs `3.38 ms`) and heavy P99 was **+0.1%** (`3.97` vs `3.79 ms`).
+* **Head-of-line blocking (4b, 2M iters) shows a sharp `check_every` trade-off — `262,144` balances fast and heavy tails.** With checks off (`ce=0`), Fibers stalled at **38,579.8 req/s** (−27.4% paired vs hand-written Pion, 0/0/6; **+0.9%** paired `1/4/1` and **+0.2%** ratio of medians vs Go). Enabling `io.check()` at **262,144** iterations recovered **+29.5%** paired QPS and cut fast P99 by **−43.1%** vs `ce=0` (**49,991.6 req/s**, **7.64 ms** fast P99, **20.06 ms** heavy P99), beating Go (**+28.3%** paired QPS, **6/0/0**, **+29.9%** ratio of medians, −49.4% fast P99, +17.5% heavy P99, −60.9% RSS) and beating beamc on heavy P99 (`20.06` vs `105.80 ms`). Against hand-written Pion (which isolates compute on dedicated threads), 16c `ce=262144` trailed by **−4.7%** paired QPS (`0/2/4`, −5.0% ratio), fast P99 **+2.0%**, and heavy P99 **+102.5%** (`20.06` vs `10.01 ms`). At `ce=65536`, median QPS reached `51,901.2` (−3.8% paired) with lower fast P99 (`5.29 ms`, −36.0%) at the expense of heavy P99 (`34.62 ms`, +239.8%). On `4c`, `ce=65536` was **+1.8%** paired QPS (`1/3/0`) with **+4.7%** fast P99 and **+101.5%** heavy P99; `ce=262144` was **−0.3%** paired QPS (`1/2/1`) with **+17.0%** fast P99 and **+45.5%** heavy P99.
+* **`io_uring` vs forced `epoll` on this quieter host (16c 4b `ce=262144`).** Blocking `io_uring_setup` with a seccomp-BPF `ENOSYS` wrapper (verified `rings=0` and `reason=epoll, since io_uring_setup: Function not implemented` on every node) yielded **−3.7%** paired QPS (`2/1/3`, per-round `r1=−17.0%, r2=−5.2%, r3=+11.1%, r4=−2.2%, r5=−8.5%, r6=+8.9%`), **−7.1%** fast P99, **+21.9%** heavy P99, **+5.8%** CPU time, and **+22.9%** voluntary OS context switches, while reducing RSS from `13.75` to `11.82 MiB` without io_uring rings. On this low-background-load host, throughput differences between `epoll` and `io_uring` overlapped across rounds, while `io_uring` kept lower CPU, fewer voluntary context switches, and lower heavy P99.
+* **Footprint & code size.** `opt5_slim` (after correctness fixes) uses **702 combined unique effective LOC** counting shared `wire` once (`−58.9%` vs hand-written Pion `1,709`, `−1.7%` vs Go `714`, `−11.1%` vs beamc `790`). Including `wire` per scenario gives **528 / 876 (`60.3%`, −39.7%)** for KV and **551 / 833 (`66.1%`, −33.9%)** for gateway. Per-run sum of individual node peak RSS (computed from raw `total_rss_kb` KiB before rounding) was **13.25–17.77 MiB** across all 52 `io_uring` runs (cell medians **13.42–15.87 MiB**), or **11.64–17.77 MiB** including forced-`epoll` runs (`11.82 MiB` median). That is roughly **1.8×–2.0×** hand-written Pion, **2.6×–3.1× smaller** than Go, and **4.4×–4.5× smaller** than beamc on 16c.
 
-**How far these results reach.** In the [previous study](https://github.com/AFK-surf/netbench/blob/3a0e90339f2f987295aff86b9291dfe151e58995/docs/PION_AIO.md) on a 16-thread host, Fibers lost all 70 throughput pairs against Go. With normal affinity and checks off, its median throughput was 33.6% lower in KV, 50.5% lower in 4a and 40.7% lower in 4b. On this four-vCPU VM, the same old source rebuilt with Pion 0.2.0 trailed Go by only 0.3%, 9.8% and 9.1%, respectively. Much of the gap had already closed before the aio changes. This is a rough comparison across two series, and both the host and the Pion toolchain changed between studies. We cannot isolate the host's contribution. The new build has yet to be measured on 16 threads.
+## Engineering conclusion: is this a typical `aio` scenario?
 
-Against hand-written Pion, we used the [same paired bootstrap method as for #1559](#limits-of-the-hand-written-pion-comparison) to estimate 95% intervals for the median of 12 same-round changes with checks off. Fibers had higher KV throughput (+9.1%, +0.6% to +20.7%) and higher 4b fast P99 (+81.3%, +19.0% to +101.5%). The throughput intervals span zero in both 4a (−7.1%, −12.4% to +9.0%) and 4b (−14.0%, −28.0% to +15.4%), so neither throughput difference is conclusive. Both Pion implementations used Pion 0.2.0, which already includes [#1559](https://github.com/AFK-surf/pion/pull/1559).
+* **`kv_cluster` (high-concurrency RPC fan-out, short messages, I/O-bound): yes.** Plain synchronous Fibers code with reusable send buffers and slot-pooled multiplexing beats hand-written epoll Pion in throughput, tail latency, and CPU on both `16c` and `4c`, at `60.3%` of KV's line count (or `41.1%` combined unique LOC across both apps).
+* **`gateway_mesh` 4a (mixed I/O + moderate 200k-iter compute): strong throughput/CPU parity with noisy tail variance.** Throughput leads hand-written Pion on both `16c` (+8.0% paired) and `4c` (+5.9% paired) with lower CPU (−10.2% / −6.8%), though `16c` fast/heavy P99 swung across rounds (`[−43.3%..+148.1%]`) and `4c` P99 was slightly higher (+6.7%).
+* **`gateway_mesh_hol` 4b (heavy 2M-iter CPU mixed directly into fiber workers): not an ideal pure-fiber workload without compute isolation.** Cooperative `io.check()` (`262,144` on 16c; `65,536`–`262,144` on 4c) eliminates severe HoL stalls and beats Go decisively on throughput and fast P99, yet still loses heavy-job P99 to hand-written Pion's separated I/O loop and compute workers on both `16c` (+102.5% at `262144`) and `4c` (+45.5% to +101.5%). In production services with sustained millisecond-scale CPU jobs, keep heavy compute on a dedicated worker pool.
 
-## Throughput, latency and memory
+## 16-thread full-host results (`n=6` alternating rounds)
 
-Each cell is the median of 12 runs. A fourth decimal place in milliseconds preserves a half-microsecond median of two whole-microsecond readings. Throughput counts all timed requests. P99 and P99.9 cover all KV requests or only the fast gateway requests. Heavy latency is shown separately. Bare `pion_aio` has checks off. A suffix gives the number of iterations per check. In 4a a heavy job does 200,000 iterations. In the head-of-line (HoL) case 4b it does 2,000,000.
+Host: **AMD Ryzen 7 7745HX** (16 logical CPUs, Linux 6.12.122, Debian 13), GCC 14.2.0, Go 1.24.4, `beamc @ f8a36b0a`, official Pion `v0.2.1` (`49b75114`) for both `pion` and `pion_aio`, `aio @ 9728de52`. While `/usr/bin/ld --version` reports GNU `ld` 2.44, `pionc` linked the Pion executables with **Debian LLD 19.1.7** (recorded via `.comment` in `metadata.json`).
 
-| Case | Implementation | req/s ↑ | P99 ms | P99.9 ms | Heavy P50 ms | Heavy P99 ms | RSS MiB |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| KV | go | 21,209.6 | 36.901 | 51.5745 | — | — | 40.57 |
-| KV | pion | 31,176.4 | 24.5035 | 36.8755 | — | — | 8.84 |
-| KV | beamc | 23,555.0 | 24.9745 | 32.5245 | — | — | 69.00 |
-| KV | pion_aio | 35,317.5 | 19.5645 | 28.3225 | — | — | 16.92 |
-| 4a | go | 12,128.8 | 25.712 | 36.286 | 10.143 | 27.7445 | 37.24 |
-| 4a | pion | 19,348.6 | 16.5845 | 23.6195 | 6.5305 | 17.3605 | 7.11 |
-| 4a | beamc | 15,364.9 | 18.7415 | 25.720 | 8.677 | 21.9275 | 64.94 |
-| 4a | pion_aio | 17,442.2 | 17.6325 | 24.2635 | 7.099 | 18.551 | 16.28 |
-| 4b | go | 7,100.6 | 51.7545 | 75.1895 | 29.0865 | 73.753 | 27.44 |
-| 4b | pion | 9,453.1 | 30.749 | 36.704 | 22.8675 | 48.2905 | 7.22 |
-| 4b | beamc | 7,124.2 | 37.8105 | 47.0615 | 51.563 | 219.176 | 63.00 |
-| 4b | pion_aio | 8,044.3 | 56.7385 | 73.9745 | 21.409 | 61.3305 | 15.59 |
-| 4b | pion_aio/32768 | 9,292.6 | 29.4245 | 38.723 | 44.6525 | 148.695 | 15.38 |
-| 4b | pion_aio/65536 | 9,334.8 | 29.906 | 37.6795 | 34.388 | 107.7065 | 15.29 |
+All 96 full-host runs passed the pre-run `0.5 s` `/proc/stat < 30%` hard gate (`0.00%–25.00%`, median `6.83%` across all 124 runs) with 0 errors and 0 nonzero exits. Exactly 1 of 124 runs (`16c` r6 `gateway_mesh` `go`) had post-run `0.2 s` CPU busy ≥30% (`82.51%`); all runs are retained below alongside the both-quiet sensitivity subset (`123/124`).
 
-Each entry below gives the Fibers change in **req/s / P99 / RSS**, calculated as 100 × (Fibers median / reference median − 1). Negative values favor Fibers for latency and memory. See [per-round wins, ties and losses](raw/pion_aio_79ca3d0/results.md#aio-versus-each-reference) for each comparison.
+Each cell gives the median across 6 runs, with `[min..max]` for throughput. Latency is in ms (fast P50/P95/P99/P99.9 for gateway; all requests for KV). `CPU s` sums `ru_utime + ru_stime` across all 4 nodes. `nvsw` sums voluntary OS context switches. `RSS MiB` is the median of the per-run sum of 4 individual node peak RSS readings (`total_rss_kb / 1024`, rounded only for display; distinct from simultaneous cluster peak RSS).
 
-| Case | Checks | vs hand Pion | vs Go | vs beamc |
-| --- | --- | --- | --- | --- |
-| KV | off | +13.3% / -20.2% / +91.4% | +66.5% / -47.0% / -58.3% | +49.9% / -21.7% / -75.5% |
-| 4a | off | -9.9% / +6.3% / +129.0% | +43.8% / -31.4% / -56.3% | +13.5% / -5.9% / -74.9% |
-| 4b | off | -14.9% / +84.5% / +115.8% | +13.3% / +9.6% / -43.2% | +12.9% / +50.1% / -75.3% |
-| 4b | 32,768 | -1.7% / -4.3% / +113.0% | +30.9% / -43.1% / -43.9% | +30.4% / -22.2% / -75.6% |
-| 4b | 65,536 | -1.3% / -2.7% / +111.6% | +31.5% / -42.2% / -44.3% | +31.0% / -20.9% / -75.7% |
+Note on comparison columns: `vs pion` / `vs go` in each absolute table are **ratio-of-medians** (`100 × (med(A)/med(B) − 1)`), while the bullet notes below and `Paired same-round` lines report the **median of same-round ratios** (`median(100 × (A_r/B_r − 1))`, W/T/L at a ±3% tie band).
 
-## Head-of-line blocking in 4b
+### `kv_cluster` (16c)
 
-The following percentages are medians of **same-round changes** from checks off. Win / tie / loss (W/T/L) uses a descriptive ±3% tie band. Higher throughput and lower latency or RSS count as wins. Rounds can share a reference measurement, so the counts are correlated. The [round table](raw/pion_aio_79ca3d0/results.md#4b-by-round) gives each observation.
+| Variant | req/s median `[min..max]` | vs pion (med) | vs go (med) | P50 | P95 | P99 | P99.9 | CPU s | nvsw | RSS MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `pion` | 270,164.0 `[257,865.9..300,900.8]` | — | +27.3% | 0.80 | 1.38 | 3.54 | 8.28 | 2.118 | 54,871 | 8.34 |
+| **`pion_aio`** | **399,671.6** `[331,446.6..446,849.3]` | **+47.9%** | **+88.3%** | **0.52** | **1.25** | **1.69** | **3.61** | **1.337** | **34,976** | 15.14 |
+| `go` | 212,251.0 `[206,913.9..224,244.6]` | −21.4% | — | 1.04 | 2.66 | 3.89 | 6.16 | 2.920 | 76,436 | 44.45 |
+| `beamc` | 192,119.8 `[175,882.6..206,104.6]` | −28.9% | −9.5% | 1.14 | 2.42 | 5.30 | 13.37 | 2.734 | 21,393 | 67.34 |
 
-| Interval | req/s | Fast P99 | Fast P99.9 | Heavy P50 | Heavy P99 | Fast P99 W/T/L | Heavy P99 W/T/L |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 32,768 | +11.6% | -44.6% | -41.8% | +103.3% | +154.2% | 11/0/1 | 0/0/12 |
-| 65,536 | +12.6% | -45.9% | -49.3% | +53.7% | +77.2% | 12/0/0 | 0/0/12 |
+Paired same-round vs `pion`: `pion_aio` QPS **+38.5% (6/0/0)**, P99 **−36.2%**, CPU **−35.9%**, RSS **+85.4%**. Paired vs `go`: QPS **+88.3% (6/0/0)**, P99 **−54.3%**, RSS **−65.9%**. Paired vs `beamc`: QPS **+108.0% (6/0/0)**.
 
-* **65,536** improved fast P99 by 21.7–56.8% in all 12 rounds. Throughput improved in 11 of 12. Heavy P99 worsened by 25.9–251.2%. This was the more consistent of the two intervals for fast requests and had the smaller increase in heavy P99.
-* **32,768** had a slightly lower fast P99 median. In round 7, however, fast P99 went from 49.580 to 71.425 ms (+44.1%) even though both post-run CPU readings were below 13%. The median paired increase in heavy P99 was about twice that at the longer interval.
+### `gateway_mesh` 4a (16c, 200k heavy iters)
 
-Only 4b varies the interval. The same [compute loop](../impl/pion_aio/gateway_mesh/src/main.pion#L38-L53) runs in chunks. Each fast job has 64 iterations and never calls `io.check()`. At intervals of 32,768 and 65,536, each two-million-iteration job checks 61 and 30 times, respectively. That gives 19,337 or 9,510 opportunities to yield in the timed phase.
+| Variant | req/s median `[min..max]` | vs pion (med) | vs go (med) | P50 | P95 | P99 | P99.9 | HP50 | HP99 | CPU s | nvsw | RSS MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `pion` | 174,655.2 `[147,748.4..193,214.4]` | — | +32.5% | 0.54 | 1.69 | 3.15 | 5.11 | 0.81 | 3.77 | 1.598 | 33,718 | 7.01 |
+| **`pion_aio`** | **185,392.0** `[159,380.6..222,974.3]` | **+6.1%** | **+40.6%** | **0.51** | **1.38** | **2.34** | 7.68 | **0.77** | **3.40** | **1.415** | 28,602 | 14.05 |
+| `go` | 131,865.0 `[99,330.5..136,185.1]` | −24.5% | — | 0.82 | 1.94 | 3.18 | 7.24 | 1.06 | 3.43 | 2.152 | 33,246 | 43.15 |
+| `beamc` | 127,553.5 `[106,937.4..135,112.9]` | −27.0% | −3.3% | 0.85 | 1.72 | 3.23 | 5.07 | 1.12 | 5.07 | 2.183 | 22,514 | 61.63 |
 
-[The native check](https://github.com/AFK-surf/pion-native/blob/79ca3d019cd6c168ee1a296a2212ff538595224c/packages/aio/native/pion_aio.c#L3464-L3469) calls [`fiber_turn`](https://github.com/AFK-surf/pion-native/blob/79ca3d019cd6c168ee1a296a2212ff538595224c/packages/aio/native/pion_aio_fiber.h#L813-L822) and checks for cancellation. If another task is ready, the current one can go back on the queue. The next task could be another heavy job. The driver measures response time including queuing and computation. It cannot tell how often a check resulted in a switch.
+Paired same-round vs `pion`: `pion_aio` QPS **+8.0% (4/1/1)** (`[−7.8%..+31.8%]`), fast P99 **−29.8%** (wide per-round range **`[−43.3%..+148.1%]`**: `[−41.2, −39.5, −43.3, −20.1, +148.1, +142.1]`), heavy P99 **+6.5%** (`[−47.8%..+131.9%]`), CPU **−10.2%**, RSS **+101.6%**. Paired vs `go`: QPS **+52.5% (6/0/0)** (`+48.5%` on the 5/5 both-quiet pairs), fast P99 **−25.8%** (`−32.0%` quiet-5), RSS **−67.5%**. Paired vs `beamc`: QPS **+47.8% (6/0/0)**, RSS **−77.4%**.
 
-## What changed
+### `gateway_mesh_hol` 4b (16c, 2M heavy iters)
 
-All three manifests and lockfiles point to [aio 0.13.1](https://github.com/AFK-surf/pion-native/tree/79ca3d019cd6c168ee1a296a2212ff538595224c/packages/aio). The [main branch checked on December 27](https://github.com/AFK-surf/pion-native/compare/79ca3d019cd6c168ee1a296a2212ff538595224c...17deffadbb06d1a0d09abd498be3ab00f6ae187c) retains the same send contract and queue. Since 0.13.0, [`Io::send`](https://github.com/AFK-surf/pion-native/blob/79ca3d019cd6c168ee1a296a2212ff538595224c/packages/aio/src/aio.pion#L716-L740) serializes whole buffers on one connection and can combine queued writes. Each RPC frame fits in **one** send. The [native queue](https://github.com/AFK-surf/pion-native/blob/79ca3d019cd6c168ee1a296a2212ff538595224c/packages/aio/native/pion_aio_send.h#L1-L24) can gather up to 64 parts or 256 KiB at a time, with a larger part going alone. The old application locks let only one caller at a time reach this queue. We measured end-to-end effects without counting actual batches.
+| Variant | req/s median `[min..max]` | vs pion (med) | vs go (med) | FP50 | FP95 | FP99 | FP99.9 | HP50 | HP99 | CPU s | nvsw | RSS MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `pion` | **52,637.5** `[48,576.6..54,511.4]` | — | +36.7% | 2.04 | 5.46 | 7.72 | 9.10 | 4.33 | **10.01** | **1.145** | 8,740 | 6.82 |
+| `pion_aio/0` | 38,579.8 `[37,199.2..39,402.7]` | −26.7% | +0.2% | 2.53 | 9.32 | 13.65 | 17.21 | 5.08 | 15.46 | 1.143 | 9,974 | 13.42 |
+| `pion_aio/65536` | 51,901.2 `[46,257.4..55,086.5]` | −1.4% | +34.8% | 1.17 | 3.15 | **5.29** | 7.54 | 14.29 | 34.62 | 1.183 | 11,056 | 13.52 |
+| **`pion_aio/262144`** | 49,991.6 `[44,486.4..52,310.5]` | −5.0% | **+29.9%** | 1.81 | 4.66 | 7.64 | 10.77 | 7.63 | 20.06 | 1.164 | 9,459 | 13.75 |
+| `pion_aio/524288` | 46,725.5 `[45,339.0..49,283.3]` | −11.2% | +21.4% | 2.00 | 5.58 | 8.50 | 10.50 | 5.80 | **15.88** | 1.151 | 9,044 | 13.49 |
+| `pion_aio_epoll/262144` | 48,384.9 `[43,396.0..51,406.7]` | −8.1% | +25.7% | 1.80 | 5.49 | 7.96 | 10.82 | 7.63 | 24.57 | 1.227 | 11,358 | 11.82 |
+| `go` | 38,492.1 `[36,504.7..39,926.7]` | −26.9% | — | 1.84 | 9.99 | 15.88 | 22.02 | 5.10 | 18.96 | 1.573 | 7,880 | 36.29 |
+| `beamc` | 41,200.3 `[36,731.9..42,076.5]` | −21.7% | +7.0% | 0.47 | 1.12 | 2.41 | 5.42 | 34.77 | 105.80 | 1.614 | 7,240 | 59.83 |
 
-* The [RPC pool](../impl/pion_aio/wire/src/rpc.pion) serves both applications. It registers the request ID and response channel under the pending-map mutex, releases it and sends the frame. One reader per link routes replies by ID. Send failure closes the link without retrying a potentially delivered frame. The reader closes outstanding channels on disconnect.
-* Each [compute backend](../impl/pion_aio/gateway_mesh/src/main.pion) can finish work out of order. Tasks now send a full `WOK` reply directly, and the shutdown path sends `BYE` the same way. Neither path takes an application send lock.
-* [KV](../impl/pion_aio/kv_cluster/src/main.pion) reads the primary and sends writes in parallel to the primary and next shard. Both acknowledgements must arrive. The gateway overlaps Auth with WORK on backend `seed & 1`. These protocols, the four links per peer, [C clients](../harness) and [node runner](../scripts/run_one.py) are unchanged.
+Paired same-round vs `pion`: `ce=0` **−27.4% (0/0/6)**; `65536` **−3.8% (1/1/4)**, FP99 **−36.0%**, HP99 **+239.8%**; `262144` **−4.7% (0/2/4)**, FP99 **+2.0%**, HP99 **+102.5%**; `524288` **−9.6% (0/0/6)**, FP99 **+9.9%**, HP99 **+47.3%**; `epoll/262144` **−6.4% (0/2/4)**, FP99 **−6.6%**, HP99 **+134.2%**.
 
-## Separating the dependency upgrade from the send change
+Paired same-round vs `go`: `ce=0` **+0.9% (1/4/1)** (note: ratio of medians is `+0.2%`); `65536` **+31.8% (6/0/0)**, FP99 **−63.1%**, RSS **−61.3%**; `262144` **+28.3% (6/0/0)**, FP99 **−49.4%**, HP99 **+17.5%**, RSS **−60.9%**; `524288` **+23.6% (6/0/0)**; `epoll/262144` **+24.0% (6/0/0)**.
 
-We measured three builds in a [separate 12-round series](raw/pion_aio_79ca3d0/control-batches.csv), with checks off and identical compiler, driver and workload. `old` uses the original [9ec636c3](https://github.com/AFK-surf/pion-native/tree/9ec636c3c3bdd34d5fc96a1eb14a449f2a91808b/packages/aio) dependency. `locked` upgrades only aio. `current` also removes the two send locks. All six execution orders occur twice. Compare builds within this series, since the current binaries ran at different times from the main table.
+Paired `check_every` sweep vs `pion_aio/0` (16c 4b):
 
-* Upgrading aio while retaining the locks increased RSS in all 36 comparisons. The median paired throughput change was +2.5% in KV, −6.6% in 4a and +9.1% in 4b. Fast P99 rose 13.5% in 4a and fell 19.3% in 4b.
-* Removing the application locks on **the same aio version** improved throughput and P99 in **all 12 rounds** of both KV and 4a. Median paired throughput rose by 68.9% and 90.2%, respectively. KV peak RSS increased by 2.8%. In 4a, heavy P99 fell by 62.5% and RSS by 4.0%.
-* The benefit was smaller in 4b. Throughput rose by 18.2% (10 wins, 1 tie, 1 loss), fast P99 fell by 15.5% and heavy P99 fell by 15.0%. Both latencies worsened in two rounds each. In pairs with both post-run CPU readings below 30%, the throughput changes were +69.6% for KV (11 pairs), +92.5% for 4a (9) and +19.2% for 4b (8).
-* With both changes, throughput rose 76.4% in KV, 80.3% in 4a and 25.4% in 4b compared with the original build. RSS also rose by 12.1%, 7.5% and 6.5%, respectively.
+| Interval / backend | req/s | Fast P50 | Fast P99 | Heavy P50 | Heavy P99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `65,536` (`io_uring`) | **+33.3%** | **−54.1%** | **−59.5%** | +182.9% | +130.6% |
+| `262,144` (`io_uring`) | **+29.5%** | −28.0% | −43.1% | +52.8% | +36.8% |
+| `524,288` (`io_uring`) | +21.9% | −20.4% | −40.2% | +14.2% | **−0.9%** |
+| `262,144` (`epoll` forced) | +23.9% | −29.7% | −41.0% | +52.2% | +59.2% |
 
-In round 12 of 4a, the old binary started 423 seconds after the current binary while we waited for a quiet window. Dropping this round changes the paired throughput / fast P99 medians for the upgrade alone from −6.6% / +13.5% to −3.6% / +12.6%, and for both changes together from +80.3% / −58.4% to +79.1% / −57.9%. The two 0.13.1 builds started 5.5 seconds apart in that round. All tables retain all 12 rounds.
+Paired `epoll` vs `io_uring` at `ce=262144` (same rounds): req/s **−3.7% (2/1/3)** (per-round: `r1=−17.0%, r2=−5.2%, r3=+11.1%, r4=−2.2%, r5=−8.5%, r6=+8.9%`), fast P99 **−7.1%**, heavy P99 **+21.9%**, CPU **+5.8%**, voluntary context switches **+22.9%**, RSS **11.82 vs 13.75 MiB**.
 
-| Case | Build | req/s | P99 ms | Heavy P99 ms | RSS MiB |
-|---|---:|---:|---:|---:|---:|
-| KV | old | 21,144.0 | 54.7015 | — | 15.088 |
-| KV | locked | 22,360.3 | 65.453 | — | 16.447 |
-| KV | current | 35,921.4 | 19.8955 | — | 16.973 |
-| 4a | old | 10,942.9 | 38.519 | 37.511 | 15.023 |
-| 4a | locked | 10,784.9 | 42.1615 | 41.0095 | 16.848 |
-| 4a | current | 20,331.0 | 14.561 | 15.711 | 16.090 |
-| 4b | old | 6,455.1 | 80.694 | 80.368 | 14.723 |
-| 4b | locked | 7,073.2 | 60.3435 | 67.864 | 16.838 |
-| 4b | current | 8,282.4 | 54.082 | 60.5625 | 15.436 |
+## 4-core constrained results (`taskset -c 0-3`, `n=4` alternating rounds)
 
-Each cell below gives the median same-round change for the second build and its W/T/L counts. These percentage changes cannot be added to infer the combined effect.
+**Methodology note:** both the 4 cluster nodes **and** the C load generator were pinned to logical CPUs `0-3` via `taskset -c 0-3`. This differs from `scripts/run_one.py`'s `oversub4c` mode (which pins the driver to `4-7` alongside 4 `cpu_burner` processes) and is not strictly equivalent to an isolated 4-vCPU VM. All `28/28` runs had both `cpu_before < 30%` and `cpu_after < 30%`.
 
-| Case | From | To | req/s | P99 | Heavy P99 | RSS |
-|---|---:|---:|---:|---:|---:|---:|
-| KV | old | locked | +2.5% (5/4/3) | +5.4% (5/0/7) | — | +9.0% (0/0/12) |
-| KV | locked | current | +68.9% (12/0/0) | -69.3% (12/0/0) | — | +2.8% (0/6/6) |
-| KV | old | current | +76.4% (12/0/0) | -69.3% (12/0/0) | — | +12.1% (0/0/12) |
-| 4a | old | locked | -6.6% (3/2/7) | +13.5% (2/2/8) | +23.8% (3/0/9) | +10.8% (0/0/12) |
-| 4a | locked | current | +90.2% (12/0/0) | -64.8% (12/0/0) | -62.5% (12/0/0) | -4.0% (7/5/0) |
-| 4a | old | current | +80.3% (12/0/0) | -58.4% (12/0/0) | -54.7% (12/0/0) | +7.5% (0/0/12) |
-| 4b | old | locked | +9.1% (9/2/1) | -19.3% (9/1/2) | -1.8% (6/2/4) | +15.1% (0/0/12) |
-| 4b | locked | current | +18.2% (10/1/1) | -15.5% (9/1/2) | -15.0% (9/1/2) | -8.2% (10/2/0) |
-| 4b | old | current | +25.4% (11/1/0) | -32.2% (12/0/0) | -26.1% (10/0/2) | +6.5% (0/3/9) |
+| Scenario | Variant | req/s median `[min..max]` | vs pion (med) | P50 | P95 | P99 | P99.9 | HP50 | HP99 | CPU s | nvsw | RSS MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| KV | `pion` | 192,855.8 `[180,874.9..195,407.3]` | — | 1.17 | 2.83 | 4.63 | 7.63 | — | — | 1.413 | 42,772 | 9.31 |
+| KV | **`pion_aio`** | **226,832.2** `[195,052.3..240,660.2]` | **+17.6%** | **0.96** | **2.52** | **3.73** | **5.59** | — | — | **1.127** | 37,727 | 15.87 |
+| 4a | `pion` | 90,256.2 `[88,502.2..95,613.9]` | — | 1.28 | 2.50 | **3.38** | 4.77 | 1.57 | **3.79** | 1.167 | 22,700 | 7.50 |
+| 4a | **`pion_aio`** | **97,273.6** `[91,125.5..100,890.7]` | **+7.8%** | **1.17** | 2.64 | 3.56 | 4.93 | **1.47** | 3.97 | **1.088** | 24,677 | 15.62 |
+| 4b | `pion` | 22,870.6 `[21,173.9..23,024.6]` | — | 4.82 | 12.73 | **16.13** | 21.85 | 8.60 | **22.92** | 1.037 | 9,158 | 7.46 |
+| 4b | `pion_aio/65536` | **23,237.4** `[23,143.8..23,381.0]` | +1.6% | **3.78** | **12.21** | 16.73 | 24.44 | 14.76 | 48.20 | 1.039 | 8,288 | 14.64 |
+| 4b | `pion_aio/262144` | 22,801.9 `[21,988.7..23,429.6]` | −0.3% | 4.28 | 13.25 | 18.64 | 25.29 | 10.92 | 33.35 | 1.040 | 8,468 | 14.86 |
 
-## Footprint
+Paired same-round deltas vs `pion` on `4c`:
+* **KV**: QPS **+21.4% (3/1/0)**, P99 **−12.5%**, CPU **−22.0%**, nvsw **−15.6%**, RSS **+72.5%**.
+* **4a**: QPS **+5.9% (3/1/0)**, P99 **+6.7%** (regression), heavy P99 **+0.1%**, CPU **−6.8%**, nvsw **+9.2%**, RSS **+107.3%**.
+* **4b `65,536`**: QPS **+1.8% (1/3/0)**, fast P99 **+4.7%** (regression), heavy P99 **+101.5%** (regression), CPU **+0.4%**, nvsw **−8.4%**, RSS **+94.9%**.
+* **4b `262,144`**: QPS **−0.3% (1/2/1)**, fast P99 **+17.0%** (regression), heavy P99 **+45.5%** (regression), CPU **+1.3%**, nvsw **−6.7%**, RSS **+101.0%**.
 
-The measured executables are the regular release builds. Sizes use decimal KB and MB. Both beamc strip sizes come from the daily build record. The effective line count excludes blank lines and lines starting with `//` (Pion and Go) or `#` (Elixir). Both Fibers programs include the shared wire module in full.
+## Sensitivity to post-run background load
 
-| Implementation | KV built / stripped | Gateway built / stripped | KV physical / effective LOC | Gateway physical / effective LOC |
-|---|---:|---:|---:|---:|
-| Pion Fibers | 201.56 / 172.69 KB | 221.54 / 189.32 KB | 394 / 355 | 418 / 375 |
-| Pion hand-written | 77.86 / 65.39 KB | 106.57 / 90.30 KB | 939 / 876 | 888 / 833 |
-| Go | 3.31 / 2.18 MB | 3.85 / 2.54 MB | 401 / 374 | 357 / 340 |
-| beamc AOT | 18.80 / 18.80 MB | 18.80 / 18.80 MB | 481 / 387 | 501 / 403 |
+All 124 runs started below 30% CPU busy (`0.00%–25.00%`, median `6.83%`). Trailing 1-minute `load1` ranged `5.12–13.60` (median `7.05`). Only **1 of 124** runs saw `cpu_after_pct >= 30%`: `16c` r6 `gateway_mesh` `go` (`13.0% -> 82.5%`, `99,330.5 req/s`). Every `pion` vs `pion_aio` pair across both `16c` and `4c` is 100% quiet (6/6 on `16c`, 4/4 on `4c`). On `16c` 4a vs `go`, dropping r6 shifts paired QPS from **+52.5%** (`6/6`) to **+48.5%** (`5/5`) and fast P99 from **−25.8%** to **−32.0%**.
 
-Relative to hand-written Pion, Fibers reduces effective LOC by 59.5% in KV and 55.0% in the gateway. Its stripped executables are 164.1% and 109.6% larger. Compared with Go, the Fibers programs have 5.1% fewer and 10.3% more effective lines, with stripped executables 92.1% and 92.6% smaller. Compared with beamc, both use fewer effective lines (8.3% and 6.9%) and smaller executables (99.1% and 99.0%). Counting shared files once across both programs gives 512 effective lines for Fibers, 1,709 for hand-written Pion, 714 for Go and 790 for beamc. These counts exclude runtime and dependency sources.
+## Footprint and code size
 
-Using the same compiler, stripped KV grew from 111.05 KB in the old build to 172.69 KB in both new builds (+55.5%). The stripped gateway grew from 127.70 KB to 193.42 KB after the upgrade and fell to 189.32 KB when both send locks were removed (−2.1% versus locked, +48.2% versus old).
+Measured binaries use release builds on the benchmark host (decimal KB / MB). Although `/usr/bin/ld` reports GNU `ld` 2.44, `pionc v0.2.1` invoked **Debian LLD 19.1.7** (confirmed in `metadata.json`'s `pion_aio_elf_comment`). Effective LOC excludes blank lines and `//` or `#` comment-only lines (sensitive to multi-statement lines).
 
-## CPU time and context switches
+| Implementation | KV built / stripped | Gateway built / stripped | KV eff LOC | Gateway eff LOC | Combined unique eff LOC |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Pion Fibers (`opt5_slim` + `9728de52`)** | 222.44 / **192.26 KB** | 244.75 / **210.87 KB** | 528 (incl. `wire`) | 551 (incl. `wire`) | **702** |
+| Pion hand-written (`v0.2.1`) | 71.12 / **59.49 KB** | 94.20 / **78.79 KB** | 876 | 833 | **1,709** |
+| Go (`1.24.4`) | 3.31 / **2.18 MB** | 3.85 / **2.54 MB** | 374 | 340 | **714** |
+| beamc AOT (`f8a36b0a`) | 18.83 / **18.83 MB** | 18.83 / **18.83 MB** | 387 | 403 | **790** |
 
-For each run, add user and system seconds across all four nodes, then take the median across runs. In KV, Fibers used 5.592 CPU seconds against 6.462 for hand-written Pion (−13.5%). In 4a the totals were 4.521 and 4.459 (+1.4%). In 4b the gap widened to 2.375 versus 2.003 (+18.6%) with checks off. At 65,536, Fibers used 2.203 seconds (+10.0%).
+* **Per-scenario LOC incl. `wire`**: KV is `528 / 876` (**60.3%**, **−39.7%** vs hand-written Pion); gateway is `551 / 833` (**66.1%**, **−33.9%**).
+* **Combined unique LOC** (counting shared `wire` once): `702 / 1,709` (**41.1%**, **−58.9%** vs hand-written Pion; **−1.7%** vs Go `714`; **−11.1%** vs beamc `790`). Per-file effective/physical counts: `wire.pion` `244 / 279`, `rpc.pion` `133 / 151`, `kv_cluster/src/main.pion` `151 / 162`, `gateway_mesh/src/main.pion` `174 / 187`.
+* **Binary size (stripped)**: `pion_aio` is **3.23×** (+223.2%) KV and **2.68×** (+167.6%) gateway relative to hand-written Pion, while staying **91.2%–91.7% smaller** than Go and **98.9%–99.0% smaller** than beamc. Note that `beamc` binaries are the prebuilt daily `2026-12-28` AOT artifacts (`f8a36b0ab20f1265e3704f0336acce3b36f23780`, exact SHA-256 `b0bdf0f3…` / `0c4e6c7a…`, `18,832,248` / `18,833,144 B`, 8 B larger than an earlier baseline build record).
 
-The [formal runs](raw/pion_aio_79ca3d0/results.md#absolute-results) also show more voluntary OS context switches in Fibers than in hand-written Pion. For example, the 4b medians were 11,149 with checks off and 8,612.5 at 65,536, against 5,200.5 for hand-written Pion. In the [separate diagnostic run](raw/pion_aio_79ca3d0/results.md#gateway-by-node), the gateway itself accounted for 4,968, 3,801 and 1,254 respectively. These counts include the RSS wrappers and exclude context switches that happen entirely in user space.
+## What changed in `impl/pion_aio`
 
-The [hand-written coordinator](../impl/pion/kv_cluster/src/main.pion#L565-L622) keeps links and output buffers local to an epoll worker. The [hand-written compute backend](../impl/pion/gateway_mesh/src/main.pion#L335-L365) separates its I/O loop from compute workers. Fibers shares the RPC pool, allocates a channel per call and creates tasks for parallel work. CPU totals alone cannot attribute the difference to one of these mechanisms.
+* **Reusable buffered framing ([`wire.pion`](../impl/pion_aio/wire/src/wire.pion))**: reusable `Out` byte writer passed straight to `io.send` (avoiding per-frame `String`/`.to_bytes()` copies) and slice-based `Reader`.
+  * Fixes `line_range_keep` double-subtracting `keep` across fragmented TCP reads (sets `k = 0` after the first `fill_keep`, maintaining `0 <= k <= pos <= end <= capacity`).
+  * Adds overflow-checked `parse_i64` (bounds-checked before multiply-add), `Out::int` handling for `INT64_MIN`, and case-insensitive `starts_str_ci` for `Content-Length` with `0 <= n <= 8192` range enforcement and conflicting-duplicate rejection.
+  * `Reader::request_range` drops parsed headers after `s2` (keeping method/path slices `0..s2` and compacting any pipelined tail) and grows `r.buf` to `s2 + n` when needed so full `8192 B` PUT bodies succeed.
+* **Slot-pooled RPC multiplexer ([`rpc.pion`](../impl/pion_aio/wire/src/rpc.pion))**: fixed slot table reusing one `Channel[Int]` and byte buffer per slot, sending parallel frames before `wait_into` without spawning extra fibers for KV `W=2` or Gateway `AUTH`+`WORK`. Note: `dispatch` copies each reply into its slot buffer and `wait_into` copies it into the caller's `Out` buffer; `backend` allocates one `Out` per `WORK` task.
+  * Promotes `Slot.gen` and `Call.id` to `Int64` with non-wrapping monotonic 47-bit generations (`1..140737488355327L`; `reserve` refuses allocation instead of wrapping) and full `Int64` overflow-checked parsing in `dispatch`.
+  * `Call::abort` returns `c.idx` to `p.free` only when `io.take(c.ch) is Ok(_)`, keeping it safe in cancellable reusable scopes.
+* **Strict protocol framing & flush-on-error ([`kv_cluster/src/main.pion`](../impl/pion_aio/kv_cluster/src/main.pion), [`gateway_mesh/src/main.pion`](../impl/pion_aio/gateway_mesh/src/main.pion))**:
+  * `shard` checks exact single-byte ops, `id_hi <= id_lo`, and exact field counts; both `shard` and `auth` `break` on bad frames and flush already-completed buffered replies before closing.
+  * `client` validates `Int64` IDs and full `O <id>` / `B <id>` / `N <id>` ACKs (no trailing tokens) and `V <id> <val>` (`i > 2`).
+  * `backend` validates `id`, `seed`, and `iters` with overflow-checked `parse_i64` and echoes raw `id_raw` in `WOK` (preserving leading zeros such as `0007`). `query` validates `AOK` count and `WOK` digest with `parse_i64` before formatting JSON.
+* **Dependency bump**: all three manifests and lockfiles pin `aio` to [`9728de52fd70d43db4e7bd1c1f24643a792bcb82`](https://github.com/AFK-surf/pion-native/commit/9728de52fd70d43db4e7bd1c1f24643a792bcb82) (`pion-native#663`: fresh-task stealing and ring flushing on multi-core `io.check()`). `gateway_mesh/pion.toml` keeps `json` pinned at `3ce68b25`.
 
-## How much does background activity matter?
+## Known boundaries
 
-These are low-load windows on a shared VM. Before the 168 formal starts, two-second CPU busy readings ranged from 8.07% to 29.97% with a median of 13.17%. The measured phase lasted 0.50–7.28 seconds. After 24 runs the half-second reading reached at least 30%. We retained all runs. A quiet start cannot ensure isolation throughout a run.
+* **RPC timeouts / link teardown**: if `AUTH` fails while a `WORK` peer stays open and never replies, the discarded slot remains occupied (no per-call timeout); sustained unresponsive peers can exhaust a link's 65,536 slots. On unknown/duplicate/mismatched reply IDs, `dispatch` closes the entire multiplexed link.
+* **Protocol inheritance**: tokens containing spaces break line-based `AUTH` parsing in both baseline and `opt5_slim` `pion_aio`.
+* **Harness verification scope**: the C timed harness verifies HTTP status and response digest on timed requests rather than full JSON structure, signature, and count on every single request. Forced `epoll` checks observe `rings=0` and `reason=epoll` from the node stderr banner and `/proc/<pid>/fd` rather than auditing the seccomp-BPF wrapper externally.
 
-To check sensitivity, take the median of same-round changes again using only pairs with **both** post-run CPU readings below 30%. The [CSV](raw/pion_aio_79ca3d0/pairs.csv) includes both readings and start times.
+## Verification & reproduction
 
-| Fibers vs reference | Quiet pairs / 12 | All req/s | Quiet req/s | All P99 | Quiet P99 |
-|---|---:|---:|---:|---:|---:|
-| KV vs hand Pion | 9 | +9.1% | +10.5% | -12.6% | -22.9% |
-| 4a vs hand Pion | 10 | -7.1% | -9.2% | +6.8% | +8.5% |
-| 4b off vs hand Pion | 10 | -14.0% | -14.7% | +81.3% | +88.3% |
-| 4b off vs beamc | 7 | +13.3% | -0.9% | +49.3% | +71.7% |
-| 4b 65,536 vs hand Pion | 10 | -5.6% | -7.9% | -4.7% | +1.0% |
-| 4b 32,768 vs off | 10 | +11.6% | +11.6% | -44.6% | -45.6% |
-| 4b 65,536 vs off | 11 | +12.6% | +9.7% | -45.9% | -43.4% |
+* **`verify.py` coverage ([`verify.py`](../impl/pion_aio/verify.py), [`verify.log`](raw/pion_aio_9728de5/verify.log))**:
+  * `pionc check --locked` passed on all 3 packages with official Pion `v0.2.1` (`49b75114`).
+  * `C=1` KV (10,000 reqs, XOR `76a116e10aec1c55`) and 256 disjoint keys across `go`, `pion`, `beamc`, and `pion_aio`.
+  * Gateway HTTP checks run 5 queries per interval across `check_every ∈ {0, 32768, 65536, 262144, 524288}`; `verify_pipeline` sends 256 pipelined `WORK` frames directly to `backend`.
+  * 64 reversed multiplexed GETs, `W=2` parallel fan-out / delayed ACK / wrong ACK / EOF.
+  * Adversarial regression suite: deterministic `verify_abort_reclaim()` (FIFO follow-up query barrier covering both reply-first and abort-first with per-slot monotonic generation), `verify_fragmented_lines()` (`G 2 ` + `abc\n`, `G 2 key` + `abc\n`, split CRLF, byte-by-byte, `G 5 a\nBAD 6 b\n` flush-on-error, strict op rejection), `verify_protocol_guards()` (fragmented RPC reply, 32-/64-bit wrapped ACKs, trailing ACK junk, overflowed `Content-Length`, `WORK 0007` echo, `2^63`/`2^64` reject, `auth` flush-on-error), and `verify_large_puts_and_ci_headers()` (`8170 B` & `8192 B` PUT/GET with mixed-case `CoNtEnT-LeNgTh`, `8193 B` reject).
+* **Benchmark coverage**: 124 formal runs (`96` on `16c` + `28` on `4c`), **3,880,000 timed requests** (elapsed `0.1089–0.4548 s` per run), **0 errors**, **496/496 clean node exits**, **52/52** `io_uring` runs (`208` nodes: 4 with 2 rings, 148 with 3 rings, 56 with 4 rings, `cores=4` per node), **6/6** forced-epoll runs (`24` nodes: `rings=0`, `reason=epoll, since io_uring_setup: Function not implemented`).
+* **Isolation from daily suite**: no files under `impl/{pion,go,elixir,node,bun}` (`beam` and `beamc` share `impl/elixir`), `harness/`, or `scripts/run_one.py` were modified.
+* **Build & run commands** (note: repository `scripts/bench.py` / `summary.py` remain the older runner; exact commands and `stripped_sha256` are also recorded in [`metadata.json`](raw/pion_aio_9728de5/metadata.json)):
 
-The size of the 4b throughput advantage over beamc with checks off is particularly sensitive to the subset. At 65,536 the fast P99 difference against hand-written Pion also changes sign. The trade-off between fast and heavy requests persists. In the quiet pairs heavy P99 increases by 154.2% and 78.7% at 32,768 and 65,536.
-
-Round 3 of 4b spanned 2,948 seconds between the first and last starts. We paused the series after beamc and waited for quiet windows on resumption. Hand-written Pion started at 20.0% busy and finished at 86.9%. Only three of the 204 pairs have start times more than ten minutes apart, all against beamc in that round. Dropping those pairs changes the throughput win / tie / loss count against beamc from 51/1/8 to 48/1/8. All 12 pairs of 65,536 versus checks off started within 17 seconds of each other.
-
-## Limits of the hand-written Pion comparison
-
-A separate, read-only comparison of [Pion #1559](https://github.com/AFK-surf/pion/pull/1559) against its first parent found **no stable change on this four-vCPU VM**. Across 12 alternating pairs per case, throughput and fast gateway P99 moved in both directions by more than 3%. The driver and servers shared the same CPUs. Median host CPU busy during the runs was 77.6–88.7% across cases and builds. The opportunities to hand work to an already waiting thread may differ on a larger host. We did not count those handoffs.
-
-The 95% intervals were wide. For example, the paired median throughput change in 4a was +0.70% (−4.40% to +10.78%), and the fast P99 change was −3.12% (−20.13% to +17.96%). In 4b they were +1.35% (−2.92% to +12.12%) and −2.27% (−14.51% to +13.23%). These are percentile bootstrap intervals for the median of 12 same-round percentage changes, resampling pairs. They assume independent rounds and describe only this setup.
-
-**An effect of this change on the 16-thread daily host remains possible. The cause of the three declines in the daily results is still unknown.** The four-implementation tables above use a fixed compiler for both Pion programs.
-
-## Workload and validation
-
-### Coverage
-
-| Series | Runs | Timed requests | Errors | Clean exits | Fibers node starts | CPU busy before, median / max | Post-run CPU ≥30% |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Four implementations | 168 | 5,712,000 | 0 | 672 | 240 | 13.17% / 29.97% | 24 |
-| Per-node diagnostics | 14 | 476,000 | 0 | 56 | 20 | 13.13% / 20.99% | 0 |
-| Send controls | 108 | 4,176,000 | 0 | 432 | 432 | 12.15% / 28.92% | 14 |
-
-All Fibers nodes reported the requested scheduler and had live io_uring descriptors. A separate 12-run smoke test covered 58,000 requests with zero errors and 48 clean exits.
-
-| Workload | Four processes | Connections | Before timing | Timed requests per run |
-|---|---|---:|---|---|
-| KV | Coordinator + 3 shards | 256 | 1,000 keys, 8,000 warm-ups | 80,000, about 80% GET and 20% PUT |
-| 4a | Gateway + Auth + 2 backends | 128 | 2,000 warm-ups | 28,518 fast + 1,482 heavy at 200,000 iterations |
-| 4b | Same gateway | 128 | 500 warm-ups | 5,683 fast + 317 heavy at 2,000,000 iterations |
-
-The shared test VM ran Debian 13 with Linux 6.18.71, four paravirtual CPUs and 7.8 GiB of RAM. See [host details](raw/pion_aio_79ca3d0/host.log) and the [batch record](raw/pion_aio_79ca3d0/batches.csv). The cluster and driver share the same four vCPUs, so the normal workload already competes for CPU time.
-
-Loopback HTTP/1.1 uses keep-alive. The load generator uses four pthreads and epoll. The KV driver checks status and body length and records a response XOR and three shard digests. Writes to the same key can finish in different orders, so the formal checks require counts of 661/668/671 and validate the shape of each hash. The gateway driver checks every work digest against a precomputed value. [The percentile calculation](../harness/bench_common.h#L188-L194) selects the sample at zero-based index `floor((n − 1) × p)`. In a 4b run the heavy P99 is the fifth-slowest of 317 requests and the fast P99.9 is the seventh-slowest of 5,683.
-
-[Independent checks](../impl/pion_aio/verify.py) run outside the timed series. See the [verification log](raw/pion_aio_79ca3d0/verify.log) and [smoke runs](raw/pion_aio_79ca3d0/smoke.log).
-
-* A seeded, single-connection KV stream must match a reference model for all four implementations, including the 10,000-request response XOR `76a116e10aec1c55` and final shard digests. A separate 256-client case checks each byte for disjoint keys and the final digest.
-* The coordinator also handles 64 outstanding GETs on four persistent links. The fake shard returns replies in reverse order on each link, and each HTTP client must receive the value for its key. A separate write test withholds the second acknowledgement. The Fibers coordinator must wait for it, succeed on a matching reply and fail on either a negative reply or EOF.
-* The gateway check verifies counts, signatures and work digests on both backends. The Fibers test also pipelines 256 mixed jobs over **one** connection at each interval. It compares the entire set of reply frames with a reference and each frame's multiplicity, allows out-of-order completion and checks for trailing data at EOF.
-
-### Scheduling and measurement
-
-* The runner requests four workers per node. The hand-written Pion compute backend also runs an I/O loop, Go uses `GOMAXPROCS=4` and beamc uses `BEAMRT_SCHEDULERS=4`. Fibers requests four scheduler threads per node and uses the [default limit of 1,024 tasks](https://github.com/AFK-surf/pion-native/blob/79ca3d019cd6c168ee1a296a2212ff538595224c/packages/aio/src/aio.pion#L246-L257). A failed task launch in the [accept loop](../impl/pion_aio/wire/src/wire.pion#L34-L55) ends the node. Recheck this limit before increasing concurrency. The runner verifies the Fibers backend and live io_uring descriptors for every aio process at startup. Descriptor counts do not measure kernel operations.
-* `normal` leaves affinity unrestricted. In `oversub4c`, the four processes contend with four CPU burners on logical CPUs 0–3. The client runs on 4–7. That layout requires at least eight logical CPUs. The test VM exposes only CPUs 0–3, so the tables report the full `normal` workload only.
-* [The schedule](../impl/pion_aio/bench.py) rotates the first workload and the order within each workload. Twelve rounds cover three rotations of the four KV and 4a entries and two rotations of the six 4b entries. A pair of runs shares a round, workload and regime. The samples run sequentially.
-* Before each launch the host must average less than 30% CPU busy over two seconds and have no daily benchmark lock. The calculation excludes idle time and I/O wait and counts guest time once. Each batch verifies all existing rows before resuming. The CPU reading during a run includes the workload and startup. The half-second reading after it is a noise indicator. All completed runs enter the analysis.
-* Each RSS value sums the four individual process peaks. They can occur at different times. RSS uses MiB (the sum of the Linux `wait4` KiB readings divided by 1,024). CPU time and OS context switches cover the whole process lifetime including startup, warm-up and shutdown. User-space task switches are invisible to that count. The separate node measurements reconcile per-process usage with the cluster total.
-
-### Builds
-
-The Fibers and hand-written implementations both use [Pion 0.2.0](https://github.com/AFK-surf/pion/commit/220f12b217128660ea0c2128ca68042cb0aba43b) with its own QBE and runtime. The daily compiler on 2026-12-27 rejects the function parameters in aio's C declarations. The new [closure ABI](https://github.com/AFK-surf/pion-native/blob/79ca3d019cd6c168ee1a296a2212ff538595224c/packages/aio/README.md#L915) requires Pion 0.2.0 or later. The Pion and Go binaries and C drivers were built on a separate x86-64 Debian host with GCC 14.2 and GNU ld 2.44. Both Pion builds use `--release`. The application dependencies on Pion std/net and std/json stay pinned. Go is 1.24.4. The two beamc AOT executables come from the [2026-12-27 daily build](raw/build_metrics_daily_2026-12-27.log) at [b2ad37cb](https://github.com/AFK-surf/beamc/commit/b2ad37cbde6744c770ef85a648456dae5a167141), Elixir 1.20.5 and OTP 29. The beamc executable and driver SHA-256s match the daily records. All performance measurements here use fresh runs on a four-vCPU Linux VM. The [build log](raw/pion_aio_79ca3d0/build.log) identifies the tools, application sources, drivers and binaries.
-
-## Reproduction
-
-### Build and run the four implementations
-
-Use a quiet x86-64 Linux host with at least four logical CPUs, io_uring, Python 3.11+ and a file descriptor limit of at least 4,096. Install Go and the Pion distribution above, setting `PIONC`, `PION_QBE` and `PION_RT_LIB` to the matching files. For beamc, put `elixirc` and the matching OTP on `PATH` and set `OTP_LIB`, `ELIXIR_EBIN`, `BEAMC` and `BEAMRT` as in the [build script](../impl/elixir/build_beamc.sh). Use a clean checkout to avoid stale BEAM files. Run in Bash from the repository root. The first build may fetch pinned dependencies.
-
-```bash
-set -euo pipefail
-timeout --foreground 120 make -C harness all
-timeout --foreground 480 bash impl/go/build_go.sh
-timeout --foreground 480 bash impl/pion/build_pion.sh
-timeout --foreground 480 bash impl/pion_aio/build_pion_aio.sh
-timeout --foreground 480 bash impl/elixir/build_beamc.sh
-timeout --foreground 300 python3 impl/pion_aio/verify.py
-for runtime in pion_aio pion beamc go; do
-  for app in kv_cluster gateway_mesh gateway_mesh_hol; do
-    every=0
-    if [[ $runtime == pion_aio && $app == gateway_mesh_hol ]]; then every=32768; fi
-    timeout --foreground 75 python3 scripts/run_one.py "$app" --runtime "$runtime" 4 \
-      --quick --audit-nodes --aio-check-every "$every"
-  done
-done
-out=$(mktemp -d)
+```sh
+make -C harness all
+bash impl/pion/build_pion.sh
+bash impl/pion_aio/build_pion_aio.sh
+bash impl/go/build_go.sh
+# beamc uses the prebuilt daily 2026-12-28 bin_aot artifacts (f8a36b0a)
+python3 run_final_bench.py \
+  --rounds-16c 6 --rounds-4c 4 \
+  --max-wait-run 1200 --max-busy 30 \
+  --gate-window 0.5 --after-window 0.2 --poll-sleep 1.0
+# Workloads: KV (80000 reqs), 4a (30000 reqs, 200000 heavy iters), 4b (6000 reqs, 2000000 heavy iters)
+python3 summarize_final.py final_bench.jsonl metadata.json
 ```
-
-Repeat each command with the same output path after its time budget expires or the load gate stops it. Keep the binaries and host fixed. The first two formal batches used start budgets of 315 and 360 seconds and per-run waits of 30 and 180 seconds, respectively. Batches 3 and 4 used 405 seconds with a 180-second wait. From batch 5 we allowed up to 350 seconds before each start within the same budget. This changes how long the script can wait for a quiet window. The CPU threshold is fixed. The main measurements set `bench.REGIMES = ["normal"]` in Python before calling `bench.collect`. The submitted script also lets the control builds share the collection loop. The `--normal-only` option generates the same ordered entries for 12 formal rounds and one diagnostic round.
-
-```bash
-timeout --foreground 535 python3 impl/pion_aio/bench.py "$out/formal.jsonl" --rounds 12 --seconds 405 --max-wait 350 --normal-only
-timeout --foreground 535 python3 impl/pion_aio/bench.py "$out/nodes.jsonl" --rounds 1 --seconds 405 --max-wait 180 --normal-only --per-node
-```
-
-### Reproduce the send comparison
-
-All three versions use the same Pion 0.2.0 release. The `old` build takes the original application and its original aio pin from [3a0e9033](https://github.com/AFK-surf/netbench/tree/3a0e90339f2f987295aff86b9291dfe151e58995/impl/pion_aio). The `locked` build changes only the manifests and lockfiles. The `current` build uses the two direct send paths. The [control build record](raw/pion_aio_79ca3d0/control-build.log) includes the old and locked application and executable hashes. The current binaries are identical to those used in the main comparison.
-
-Use Bash, the same output directory as above and a Git checkout that includes the base commit. This creates two isolated source trees. The [send comparison](../impl/pion_aio/send_control.py) copies the unchanged runner and drivers alongside each pair of executables. It rotates through all six permutations of the three builds twice, with checks off. Repeat the last command with the same path until all 108 runs have completed. We allowed up to 180 seconds for a quiet window in batches 1–4. Batch 4 reached the limit without starting a run. For the last run in batch 5 we set `--max-wait 350` and kept the CPU threshold unchanged.
-
-```bash
-set -euo pipefail
-for variant in old locked; do
-  mkdir -p "$out/$variant"
-  git archive 3a0e90339f2f987295aff86b9291dfe151e58995 impl/pion_aio | tar -xf - -C "$out/$variant"
-done
-for package in wire kv_cluster gateway_mesh; do
-  dir="impl/pion_aio/$package"
-  cp "$dir/pion.toml" "$dir/pion.lock" "$out/locked/$dir/"
-done
-for variant in old locked; do
-  timeout --foreground 300 bash "$out/$variant/impl/pion_aio/build_pion_aio.sh"
-done
-timeout --foreground 535 python3 impl/pion_aio/send_control.py "$out/control.jsonl" \
-  --old "$out/old/impl/pion_aio/bin" --locked "$out/locked/impl/pion_aio/bin" \
-  --normal-only --rounds 12 --seconds 405 --max-wait 180
-```
-
-### Recompute without running the benchmarks
-
-Rebuild the full results and paired CSV from the recorded data in a checkout with identical measured sources, including `send_control.py`. This needs only Python. The validator checks the order, CPU gate, node exits, workload counts, binary hashes, manifests, lockfiles and the fingerprint of the four implementations and `scripts/run_one.py`.
-
-```bash
-data=docs/raw/pion_aio_79ca3d0
-out=$(mktemp -d)
-python3 impl/pion_aio/summary.py "$data" --normal-only --pairs "$out/pairs.csv" > "$out/results.md"
-diff -u "$data/results.md" "$out/results.md"
-diff -u "$data/pairs.csv" "$out/pairs.csv"
-```
-
-The [previous study](https://github.com/AFK-surf/netbench/blob/3a0e90339f2f987295aff86b9291dfe151e58995/docs/PION_AIO.md) and [its raw results](raw/pion_aio_9ec636c/results.md) used a different toolchain, host and schedule. Use the linked revision to reproduce that report.

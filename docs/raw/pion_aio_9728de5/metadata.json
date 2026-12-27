@@ -1,0 +1,84 @@
+{
+  "created_utc": "2026-12-27T22:29:24.989622+00:00",
+  "kernel": "Linux-6.12.122+deb13-amd64-x86_64-with-glibc2.41",
+  "cpu_model": "AMD Ryzen 7 7745HX with Radeon Graphics",
+  "logical_cpus": 16,
+  "pionc_version": "pionc 0.2.1 (amd64_sysv, abi pionc-v0.52, self-hosted) git_rev=49b75114aec9155552b093c830811c117c3ef217 compiler_id=v1:ea81f7df0b122e7e23eb599bab646a16b6ae17d27dff4c4b6079690b4a52fe20:93e53e689eec65c4396f8a4eb31c41ecfb0eb93ab539bc435751db681facb98c qbe_src_id=f48af177fb2c42bde8400112d037528f88f174376f08c9937b6d56b682054964",
+  "go_version": "go version go1.24.4 linux/amd64",
+  "gcc_version": "gcc (Debian 14.2.0-19) 14.2.0",
+  "ld_version": "GNU ld (GNU Binutils for Debian) 2.44",
+  "meminfo_head": [
+    "MemTotal:       21903600 kB",
+    "MemFree:         5424164 kB",
+    "MemAvailable:   14921616 kB"
+  ],
+  "pion_native_sha": "9728de52fd70d43db4e7bd1c1f24643a792bcb82",
+  "netbench_base_sha": "a5f69eef81a6bc61f9a6b18c0e416bddac2d4432",
+  "beamc_commit": "f8a36b0ab20f1265e3704f0336acce3b36f23780",
+  "binary_sizes": {
+    "pion/kv_cluster": {
+      "built_bytes": 71120,
+      "stripped_bytes": 59488
+    },
+    "pion/gateway_mesh": {
+      "built_bytes": 94200,
+      "stripped_bytes": 78792
+    },
+    "pion_aio/kv_cluster": {
+      "built_bytes": 222440,
+      "stripped_bytes": 192256
+    },
+    "pion_aio/gateway_mesh": {
+      "built_bytes": 244752,
+      "stripped_bytes": 210872
+    },
+    "go/kv_cluster": {
+      "built_bytes": 3310364,
+      "stripped_bytes": 2179364
+    },
+    "go/gateway_mesh": {
+      "built_bytes": 3850683,
+      "stripped_bytes": 2543908
+    },
+    "beamc/kv_cluster": {
+      "built_bytes": 18832248,
+      "stripped_bytes": 18832248
+    },
+    "beamc/gateway_mesh": {
+      "built_bytes": 18833144,
+      "stripped_bytes": 18833144
+    }
+  },
+  "binary_sha256": {
+    "pion/kv_cluster": "94007efb42785c1002c75be1de99fd5833d8a1974776c93e94648095549fb87d",
+    "pion/gateway_mesh": "9a609c9454a26485e0838bd07a4ec9155804b950b0d69abb0f54356951ae2d2f",
+    "pion_aio/kv_cluster": "2c4dc093aed28dd53fcaf2e47aff75ef65de24d9974845050bf53498df1751e4",
+    "pion_aio/gateway_mesh": "4099fa62e22332b90e1f03828e8e3fbe46cd0924fb1de62d4b056dc867d86598",
+    "go/kv_cluster": "8df51a74eeca22b32d3fbfbd5f642277bd44921209d890119d8ccab91ca0f4d4",
+    "go/gateway_mesh": "d120d0b8b3ac3e7e85d97276bdf834079c52b15f38468bbe5afdff691241b8a2",
+    "beamc/kv_cluster": "b0bdf0f3c6aaf5668899d4a101af254c5452d3a1910085ae88d3bad0b5f6ff68",
+    "beamc/gateway_mesh": "0c4e6c7ad88e73813368c5cff5b82043fa586f368d5e064f0e689d36ca5cebd9",
+    "harness/bench_kv": "0efdd01b81dd162f2b09fa03f343beb0daafb945db52c61f58ce007668e934c6",
+    "harness/bench_gateway": "1c8f58f6a2db4043ea7563ec184fc8cf8d422f4af922e0302c83709ff6c62fe0",
+    "harness/rss_wrap": "0883988d96db3c71559acca15769efc4678533cb06f86f68ad5eb67656f930c4"
+  },
+  "stripped_sha256": {
+    "pion/kv_cluster": "12c971c0e065d033936fc07fd69f98b19ae8e141c697ec12eedc06102af2732d",
+    "pion/gateway_mesh": "172b2a171e405d6047b736347e4c0c93b9ec2fdeb1b6b44c9cf4c5b2227e2582",
+    "pion_aio/kv_cluster": "04002d2fdbba7d037d14e5c80964ea65d76e648ecb155b2a6f598cbceb11fb0e",
+    "pion_aio/gateway_mesh": "3f36a6a6566e1062171a3ee8c7106a0f9e293a9c2237d62ccab065a915ebe61a",
+    "go/kv_cluster": "63c85215193af78b6c242d63d25216643b67d95a4e9b4b7d86a753f59fddd8e4",
+    "go/gateway_mesh": "12ee93ea45d4d75584547e3b60ec008bd6189adc27683dfa3da128710c38435e",
+    "beamc/kv_cluster": "b0bdf0f3c6aaf5668899d4a101af254c5452d3a1910085ae88d3bad0b5f6ff68",
+    "beamc/gateway_mesh": "0c4e6c7ad88e73813368c5cff5b82043fa586f368d5e064f0e689d36ca5cebd9"
+  },
+  "pion_aio_elf_comment": "String dump of section '.comment':\n  [     0]  GCC: (Debian 14.2.0-19) 14.2.0\n  [    20]  Linker: Debian LLD 19.1.7",
+  "build_commands": {
+    "pion": "bash impl/pion/build_pion.sh",
+    "pion_aio": "bash impl/pion_aio/build_pion_aio.sh",
+    "go": "bash impl/go/build_go.sh",
+    "beamc": "daily 2026-12-28 prebuilt bin_aot (commit f8a36b0a)",
+    "harness": "make -C harness all",
+    "bench": "python3 run_final_bench.py --rounds-16c 6 --rounds-4c 4 --max-wait-run 1200 --max-busy 30 --gate-window 0.5 --after-window 0.2 --poll-sleep 1.0"
+  }
+}

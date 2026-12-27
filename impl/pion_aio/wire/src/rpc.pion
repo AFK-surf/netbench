@@ -1,10 +1,19 @@
 import "aio"
 
-// As in Go, one reader per persistent link routes out-of-order replies by
-// request id. Never wait while holding pending.
+// One reader per persistent link routes out-of-order replies by slot id.
+// Never wait while holding pending. Each slot reuses one Channel[Int] and byte buffer.
+struct Slot {
+  ch : Channel[Int]
+  mut buf : Bytes
+  mut gen : Int64
+  mut active : Bool
+  mut discard : Bool
+}
+
 struct Pending {
   mut closed : Bool
-  calls : Map[Int, Channel[String]]
+  slots : Array[Slot]
+  free : Array[Int]
 }
 
 struct Link {
@@ -14,91 +23,129 @@ struct Link {
 
 pub struct Pool {
   priv links : ImmArray[Link]
-  priv seq : AtomicInt
 }
 
-fn remove(link : Link, id : Int) -> Option[Channel[String]] {
-  link.pending.with_lock(fn(p) {
-    let ch = p.calls.get(id)
-    p.calls.remove(id)
-    ch
-  })
+pub struct Call {
+  priv mut link : Link
+  priv mut idx : Int
+  pub mut id : Int64
+  priv mut ch : Channel[Int]
+}
+
+pub fn new_call(p : Pool) -> Call {
+  Call::{ link: p.links[0], idx: 0, id: 0L, ch: Channel::new(1) }
+}
+
+fn close_all(p : Pending) -> Unit {
+  p.closed = true
+  for i in 0..<p.slots.length() {
+    let s = p.slots[i]
+    if s.active { s.active = false; s.discard = false; s.ch.close() }
+  }
 }
 
 fn dispatch(io : aio::Io, link : Link) -> Unit {
   let r = reader(io, link.conn)
-  while r.line() is Some(line) {
-    let first = simd_find_byte_str(line, 0, line.length(), 32)
+  while r.line_range() {
+    let lo = r.lo
+    let hi = r.hi
+    let first = find_sp(r.buf, lo, hi)
     if first < 0 { break }
-    let next = simd_find_byte_str(line, first + 1, line.length(), 32)
-    let end = if next < 0 { line.length() } else { next }
-    let id = line.slice(first + 1, end).to_int().unwrap_or(-1)
-    match remove(link, id) {
-      Some(ch) => { let _ = ch.send(line) }
+    let next = find_sp(r.buf, first + 1, hi)
+    let id = match parse_i64(r.buf, first + 1, if next < 0 { hi } else { next }) {
+      Some(v) => v
       None => break
     }
-  }
-  // Mark closed under the same lock as registration so a broken link
-  // cannot leave a request asleep, even if a send is still in progress.
-  io.close(link.conn)
-  link.pending.with_lock(fn(p) {
-    p.closed = true
-    for id in p.calls.keys() {
-      if p.calls.get(id) is Some(ch) { ch.close() }
-      p.calls.remove(id)
+    if id <= 0L { break }
+    let idx = (id & 65535L).to_int()
+    let gen = id >> 16L
+    let n = hi - lo
+    let mut status = 0
+    let target = link.pending.with_lock(fn(p) {
+      if idx >= p.slots.length() { return None }
+      let s = p.slots[idx]
+      if !s.active || s.gen != gen { return None }
+      if s.discard { s.active = false; s.discard = false; p.free.push(idx); status = 1; return None }
+      if n > s.buf.length() { s.buf = Bytes::new(n) }
+      if n > 0 { r.buf.blit_to(s.buf, lo, 0, n) }
+      s.active = false; status = 2; Some(s.ch)
+    })
+    match target {
+      Some(ch) => { let _ = ch.send(n) }
+      None => if status == 0 { break }
     }
-  })
+  }
+  io.close(link.conn)
+  link.pending.with_lock(fn(p) { close_all(p) })
 }
 
 pub fn dial(io : aio::Io, g : Option[Scope], port : Int, workers : Int) -> Result[Pool, aio::IoError] {
   let links : Array[Link] = []
   for _ in 0..<workers {
     let c = io.connect("127.0.0.1", port)?
-    let link = Link::{
-      conn: c,
-      pending: Mutex::new(Pending::{ closed: false, calls: Map::new() }),
-    }
-    let _ = io.concurrent(g, fn() { dispatch(io, link) })?
+    let link = Link::{ conn: c, pending: Mutex::new(Pending::{ closed: false, slots: [], free: [] }) }
+    io.start(g, fn() { dispatch(io, link) })?
     links.push(link)
   }
-  Ok(Pool::{ links: ImmArray::from_array(links), seq: AtomicInt::new(0) })
+  Ok(Pool::{ links: ImmArray::from_array(links) })
 }
 
-pub fn Pool::call(p : Pool, io : aio::Io, op : String, args : String) -> Option[String] {
-  let id = p.seq.fetch_add(1) + 1
-  let link = p.links[id % p.links.length()]
-  let ch : Channel[String] = Channel::new(1)
-  let registered = link.pending.with_lock(fn(pending) {
+pub fn Pool::reserve(p : Pool, lane : Int, c : Call) -> Bool {
+  let link = p.links[lane % p.links.length()]
+  c.link = link
+  link.pending.with_lock(fn(pending) {
     if pending.closed { return false }
-    pending.calls.set(id, ch)
+    let idx = if pending.free.length() > 0 {
+      pending.free.pop().unwrap_or(0)
+    } else if pending.slots.length() < 65536 {
+      let k = pending.slots.length()
+      pending.slots.push(Slot::{ ch: Channel::new(1), buf: Bytes::new(320), gen: 0L, active: false, discard: false })
+      k
+    } else { return false }
+    let s = pending.slots[idx]
+    if s.gen >= 140737488355327L { return false }
+    s.gen = s.gen + 1L
+    s.active = true; s.discard = false
+    c.idx = idx; c.id = (s.gen << 16L) | idx.to_int64(); c.ch = s.ch
     true
   })
-  if !registered { return None }
-  let msg = "\{op} \{id}\{args}\n".to_bytes()
+}
+
+pub fn Call::send(c : Call, io : aio::Io, tx : Out) -> Bool {
   // One send per frame. aio keeps concurrent sends whole and can batch them.
-  if io.send(link.conn, msg) is Err(_) {
-    let _ = remove(link, id)
-    io.close(link.conn)
-    return None
-  }
-  match io.take(ch) {
-    Ok(reply) => reply
-    Err(_) => None
+  if tx.flush(io, c.link.conn) { return true }
+  io.close(c.link.conn)
+  c.link.pending.with_lock(fn(p) { close_all(p) })
+  false
+}
+
+pub fn Call::wait_into(c : Call, io : aio::Io, dst : Out) -> Bool {
+  match io.take(c.ch) {
+    Ok(Some(n)) => {
+      dst.reset(); dst.ensure(n)
+      c.link.pending.with_lock(fn(p) {
+        if n > 0 { p.slots[c.idx].buf.blit_to(dst.buf, 0, 0, n) }
+        if !p.closed { p.free.push(c.idx) }
+      })
+      dst.len = n; true
+    }
+    _ => false
   }
 }
 
-// Both RPCs must finish. A failed spawn or a missing response fails the
-// request rather than silently changing the parallel workload to serial.
-pub fn pair(
-  io : aio::Io, g : Option[Scope],
-  a : Pool, a_op : String, a_args : String,
-  b : Pool, b_op : String, b_args : String,
-) -> Option[(String, String)] {
-  let future = match io.concurrent(g, fn() { a.call(io, a_op, a_args) }) {
-    Ok(f) => f
-    Err(_) => return None
+pub fn Call::abort(c : Call, io : aio::Io) -> Unit {
+  let drain = c.link.pending.with_lock(fn(p) {
+    let s = p.slots[c.idx]
+    if s.active { s.discard = true; false } else { !p.closed }
+  })
+  // dispatch already cleared active and will send (or already sent) once on ch.
+  if drain && io.take(c.ch) is Ok(_) {
+    c.link.pending.with_lock(fn(p) { if !p.closed { p.free.push(c.idx) } })
   }
-  let second = b.call(io, b_op, b_args)
-  let first = io.wait(future)
-  Some((first?, second?))
+}
+
+pub fn Pool::call_into(p : Pool, io : aio::Io, lane : Int, c : Call, tx : Out, op : String, dst : Out) -> Bool {
+  if !p.reserve(lane, c) { return false }
+  tx.reset(); tx.str(op); tx.byte(b' '); tx.int(c.id); tx.byte(b'\n')
+  c.send(io, tx) && c.wait_into(io, dst)
 }
