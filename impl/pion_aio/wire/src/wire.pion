@@ -1,13 +1,7 @@
 import "aio"
 
 // Each OS process owns one Io. Refuse to measure an accidental fallback.
-pub fn run(
-  w : World,
-  role : String,
-  workers : Int,
-  check_every : Int64,
-  start : (aio::Io, Option[Scope]) -> Result[Unit, aio::IoError],
-) -> Int {
+pub fn run(w : World, role : String, workers : Int, check_every : Int64, start : (aio::Io, Option[Scope]) -> Result[Unit, aio::IoError]) -> Int {
   let io = match aio::Io::open(w, backend=aio::Backend::Fibers, cores=workers) {
     Ok(x) => x
     Err(e) => { io_eprintln(w, role + " open: " + e.message()); return 1 }
@@ -19,11 +13,7 @@ pub fn run(
     return 1
   }
   io_eprintln(w, "role=\{role} backend=fibers cores=\{workers} check_every=\{check_every} reason=\{info.reason}")
-  let r = io.group(fn(g) {
-    let result = start(io, g)
-    io.cancel_group(g)
-    result
-  })
+  let r = io.group(fn(g) { let res = start(io, g); io.cancel_group(g); res })
   let end = io.shutdown()
   if r is Err(e) { io_eprintln(w, role + ": " + e.message()); return 1 }
   if end is Err(e) { io_eprintln(w, role + " shutdown: " + e.message()); return 1 }
@@ -31,21 +21,13 @@ pub fn run(
 }
 
 // A control request closes the listener only after its reply is sent.
-pub fn serve(
-  w : World,
-  io : aio::Io,
-  g : Option[Scope],
-  port : Int,
-  ready : String,
-  launch : (Option[Scope], aio::Listener, aio::Conn) -> Result[aio::Future[Unit], aio::IoError],
-) -> Result[Unit, aio::IoError] {
+pub fn serve(w : World, io : aio::Io, g : Option[Scope], port : Int, ready : String, launch : (Option[Scope], aio::Listener, aio::Conn, Int) -> Result[Unit, aio::IoError]) -> Result[Unit, aio::IoError] {
   let listener = io.listen("127.0.0.1", port)?
   if fs_write(w, ready, "READY\n") is Err(_) { return Err(aio::IoError::Invalid) }
+  let mut id = 0
   while true {
     match io.accept(listener) {
-      Ok(c) => {
-        let _ = launch(g, listener, c)?
-      }
+      Ok(c) => { launch(g, listener, c, id)?; id = id + 1 }
       Err(aio::IoError::Closed) => break
       Err(e) => return Err(e)
     }
@@ -53,91 +35,245 @@ pub fn serve(
   Ok(())
 }
 
-pub fn fnv32(s : String) -> Int64 {
+pub fn fnv32_bytes(b : Bytes, lo : Int, hi : Int) -> Int64 {
   let mut h = 2166136261L
-  for i in 0..<s.length() {
-    h = ((h ^ s.code_unit_at(i).to_int64()) * 16777619L) & 0xffffffffL
-  }
+  for i in lo..<hi { h = ((h ^ b[i].to_int().to_int64()) * 16777619L) & 0xffffffffL }
   h
 }
 
-pub fn hex(h : Int64, digits : Int) -> String {
-  let s = StringBuilder::with_capacity(digits)
+pub fn fnv32_update_str(h0 : Int64, s : String) -> Int64 {
+  let mut h = h0
+  for i in 0..<s.length() { h = ((h ^ s.code_unit_at(i).to_int64()) * 16777619L) & 0xffffffffL }
+  h
+}
+
+pub fn starts_str(b : Bytes, lo : Int, hi : Int, s : String) -> Bool {
+  if hi - lo < s.length() { return false }
+  for i in 0..<s.length() { if b[lo + i].to_int() != s.code_unit_at(i) { return false } }
+  true
+}
+
+pub fn starts_str_ci(b : Bytes, lo : Int, hi : Int, s : String) -> Bool {
+  if hi - lo < s.length() { return false }
+  for i in 0..<s.length() {
+    let x = b[lo + i].to_int()
+    let y = s.code_unit_at(i)
+    let xl = if x >= 65 && x <= 90 { x + 32 } else { x }
+    let yl = if y >= 65 && y <= 90 { y + 32 } else { y }
+    if xl != yl { return false }
+  }
+  true
+}
+
+pub fn eq_str(b : Bytes, lo : Int, hi : Int, s : String) -> Bool {
+  hi - lo == s.length() && starts_str(b, lo, hi, s)
+}
+
+pub fn find_sp(b : Bytes, lo : Int, hi : Int) -> Int {
+  if lo >= hi { -1 } else { simd_find_byte_bytes(b, lo, hi, 32) }
+}
+
+pub fn parse_i64(b : Bytes, lo : Int, hi : Int) -> Option[Int64] {
+  let mut i = lo
+  let mut e = hi
+  while i < e && (b[i] == b' ' || b[i] == b'\t') { i = i + 1 }
+  while e > i && (b[e - 1] == b' ' || b[e - 1] == b'\t') { e = e - 1 }
+  if i >= e { return None }
+  let mut v = 0L
+  while i < e {
+    let c = b[i].to_int()
+    if c < 48 || c > 57 { return None }
+    let d = (c - 48).to_int64()
+    if v > (9223372036854775807L - d) / 10L { return None }
+    v = v * 10L + d
+    i = i + 1
+  }
+  Some(v)
+}
+
+// Reusable byte writer passed directly to io.send without String/.to_bytes() copies.
+pub struct Out {
+  pub mut buf : Bytes
+  pub mut len : Int
+}
+
+pub fn out(cap : Int) -> Out { Out::{ buf: Bytes::new(cap), len: 0 } }
+pub fn Out::reset(o : Out) -> Unit { o.len = 0 }
+
+fn Out::grow(o : Out, need : Int) -> Unit {
+  let mut cap = if o.buf.length() > 0 { o.buf.length() * 2 } else { 64 }
+  while cap < o.len + need { cap = cap * 2 }
+  let nb = Bytes::new(cap)
+  if o.len > 0 { o.buf.blit_to(nb, 0, 0, o.len) }
+  o.buf = nb
+}
+
+pub fn Out::ensure(o : Out, need : Int) -> Unit {
+  if o.len + need > o.buf.length() { o.grow(need) }
+}
+
+pub fn Out::byte(o : Out, v : Byte) -> Unit {
+  if o.len + 1 > o.buf.length() { o.grow(1) }
+  o.buf[o.len] = v; o.len = o.len + 1
+}
+
+pub fn Out::str(o : Out, s : String) -> Unit {
+  let n = s.length()
+  if o.len + n > o.buf.length() { o.grow(n) }
+  for i in 0..<n { o.buf[o.len + i] = s.code_unit_at(i).to_byte() }
+  o.len = o.len + n
+}
+
+pub fn Out::bytes(o : Out, src : Bytes, lo : Int, hi : Int) -> Unit {
+  let n = hi - lo
+  if n <= 0 { return }
+  if o.len + n > o.buf.length() { o.grow(n) }
+  src.blit_to(o.buf, lo, o.len, n)
+  o.len = o.len + n
+}
+
+pub fn Out::int(o : Out, num : Int64) -> Unit {
+  if o.len + 24 > o.buf.length() { o.grow(24) }
+  if num == (-9223372036854775807L - 1L) { o.str("-9223372036854775808"); return }
+  let mut v = num
+  if v < 0L { o.buf[o.len] = b'-'; o.len = o.len + 1; v = 0L - v }
+  if v == 0L { o.buf[o.len] = b'0'; o.len = o.len + 1; return }
+  let start = o.len
+  while v > 0L { o.buf[o.len] = (48L + v % 10L).to_int().to_byte(); o.len = o.len + 1; v = v / 10L }
+  let mut l = start
+  let mut r = o.len - 1
+  while l < r { let t = o.buf[l]; o.buf[l] = o.buf[r]; o.buf[r] = t; l = l + 1; r = r - 1 }
+}
+
+pub fn Out::hex(o : Out, h : Int64, digits : Int) -> Unit {
+  if o.len + digits > o.buf.length() { o.grow(digits) }
   let mut shift = (digits - 1) * 4
   while shift >= 0 {
     let nib = ((h >> shift.to_int64()) & 15L).to_int()
-    s.write_byte((if nib < 10 { 48 + nib } else { 87 + nib }).to_byte())
-    shift = shift - 4
+    o.buf[o.len] = (if nib < 10 { 48 + nib } else { 87 + nib }).to_byte()
+    o.len = o.len + 1; shift = shift - 4
   }
-  s.to_string()
 }
 
-// The harness uses short ASCII frames and fixed Content-Length bodies.
-// Keep any following request in the buffer, including across partial reads.
+pub fn Out::flush(o : Out, io : aio::Io, c : aio::Conn) -> Bool {
+  if o.len == 0 { return true }
+  let ok = io.send(c, o.buf, len=o.len) is Ok(_)
+  o.len = 0; ok
+}
+
+// Reusable line/HTTP reader keeping request slices in-place; compacts pipelined tails and grows for large bodies.
 pub struct Reader {
   priv io : aio::Io
   priv conn : aio::Conn
-  priv buf : Bytes
+  pub mut buf : Bytes
   priv mut pos : Int
   priv mut end : Int
+  pub mut lo : Int
+  pub mut hi : Int
+  pub mut m_lo : Int
+  pub mut m_hi : Int
+  pub mut p_lo : Int
+  pub mut p_hi : Int
+  pub mut b_lo : Int
+  pub mut b_hi : Int
 }
 
 pub fn reader(io : aio::Io, conn : aio::Conn, capacity~ : Int = 32768) -> Reader {
-  Reader::{ io: io, conn: conn, buf: Bytes::new(capacity), pos: 0, end: 0 }
+  Reader::{ io: io, conn: conn, buf: Bytes::new(capacity), pos: 0, end: 0, lo: 0, hi: 0, m_lo: 0, m_hi: 0, p_lo: 0, p_hi: 0, b_lo: 0, b_hi: 0 }
 }
 
-fn fill(r : Reader) -> Bool {
-  let left = r.end - r.pos
+fn fill_keep(r : Reader, keep : Int) -> Bool {
+  let left = r.end - keep
   if left == r.buf.length() { return false }
-  if left > 0 && r.pos > 0 { r.buf.blit_to(r.buf, r.pos, 0, left) }
-  r.pos = 0
-  r.end = left
+  if left > 0 && keep > 0 { r.buf.blit_to(r.buf, keep, 0, left) }
+  r.pos = r.pos - keep; r.end = left
   match r.io.recv(r.conn, r.buf, from=left) {
     Ok(n) => { r.end = left + n; n > 0 }
     Err(_) => false
   }
 }
 
-pub fn Reader::line(r : Reader) -> Option[String] {
-  while true {
-    let i = simd_find_byte_bytes(r.buf, r.pos, r.end, 10)
-    if i >= 0 {
-      let end = if i > r.pos && r.buf[i - 1] == b'\r' { i - 1 } else { i }
-      let s = r.buf.view(r.pos, end).to_string()
-      r.pos = i + 1
-      return Some(s)
-    }
-    if !fill(r) { return None }
-  }
-  None
+pub fn Reader::has_line(r : Reader) -> Bool {
+  r.pos < r.end && simd_find_byte_bytes(r.buf, r.pos, r.end, 10) >= 0
 }
 
-pub fn Reader::request(r : Reader) -> Option[(String, String, String)] {
-  let parts = r.line()?.split(" ")
-  if parts.length() != 3 { return None }
+fn line_range_keep(r : Reader, keep : Int) -> Bool {
+  let mut k = keep
+  while true {
+    if r.pos < r.end {
+      let i = simd_find_byte_bytes(r.buf, r.pos, r.end, 10)
+      if i >= 0 {
+        r.lo = r.pos
+        r.hi = if i > r.lo && r.buf[i - 1] == b'\r' { i - 1 } else { i }
+        r.pos = i + 1; return true
+      }
+    }
+    if !fill_keep(r, k) { return false }
+    k = 0
+  }
+  false
+}
+
+pub fn Reader::line_range(r : Reader) -> Bool { line_range_keep(r, r.pos) }
+
+pub fn Reader::request_range(r : Reader) -> Bool {
+  // Compact once so keep=0 preserves method/path slices across split header/body reads.
+  if r.pos > 0 {
+    let left = r.end - r.pos
+    if left > 0 { r.buf.blit_to(r.buf, r.pos, 0, left) }
+    r.pos = 0; r.end = left
+  }
+  if !line_range_keep(r, 0) { return false }
+  let lo = r.lo
+  let s1 = find_sp(r.buf, lo, r.hi)
+  let s2 = if s1 > lo { find_sp(r.buf, s1 + 1, r.hi) } else { -1 }
+  if s2 <= s1 + 1 || find_sp(r.buf, s2 + 1, r.hi) >= 0 { return false }
   let mut n = 0
+  let mut has_cl = false
   while true {
-    let header = r.line()?
-    if header.length() == 0 { break }
-    if header.starts_with("Content-Length:") || header.starts_with("content-length:") {
-      n = header.slice(15, header.length()).trim().to_int()?
+    if !line_range_keep(r, 0) { return false }
+    if r.lo == r.hi { break }
+    if starts_str_ci(r.buf, r.lo, r.hi, "content-length:") {
+      match parse_i64(r.buf, r.lo + 15, r.hi) {
+        Some(v) => {
+          if v < 0L || v > 8192L { return false }
+          let nv = v.to_int()
+          if has_cl && n != nv { return false }
+          has_cl = true; n = nv
+        }
+        None => return false
+      }
     }
   }
-  if n < 0 || n > r.buf.length() { return None }
-  while r.end - r.pos < n {
-    if !fill(r) { return None }
+  // Drop parsed headers after s2 so the full 8192 B body fits (growing buf only if s2 + n exceeds capacity).
+  let tail = r.end - r.pos
+  if r.pos > s2 {
+    if tail > 0 { r.buf.blit_to(r.buf, r.pos, s2, tail) }
+    r.pos = s2; r.end = s2 + tail
   }
-  let body = r.buf.view(r.pos, r.pos + n).to_string()
-  r.pos = r.pos + n
-  Some((parts[0], parts[1], body))
+  if s2 + n > r.buf.length() {
+    let nb = Bytes::new(s2 + n)
+    if r.end > 0 { r.buf.blit_to(nb, 0, 0, r.end) }
+    r.buf = nb
+  }
+  while r.end - r.pos < n { if !fill_keep(r, 0) { return false } }
+  r.m_lo = lo; r.m_hi = s1; r.p_lo = s1 + 1; r.p_hi = s2
+  r.b_lo = r.pos; r.b_hi = r.pos + n; r.pos = r.b_hi
+  true
 }
 
-pub fn reply(
-  io : aio::Io, c : aio::Conn, body : String,
-  status~ : String = "200 OK", close~ : Bool = false, as_json~ : Bool = false,
-) -> Bool {
-  let mime = if as_json { "Content-Type: application/json\r\n" } else { "" }
-  let keep = if close { "close" } else { "keep-alive" }
-  let response = "HTTP/1.1 \{status}\r\n\{mime}Content-Length: \{body.length()}\r\nConnection: \{keep}\r\n\r\n\{body}"
-  io.send(c, response.to_bytes()) is Ok(_)
+fn write_head(o : Out, n : Int, status : String, close : Bool, as_json : Bool) -> Unit {
+  o.reset(); o.ensure(128 + n)
+  o.str("HTTP/1.1 "); o.str(status)
+  o.str(if as_json { "\r\nContent-Type: application/json\r\nContent-Length: " } else { "\r\nContent-Length: " })
+  o.int(n.to_int64())
+  o.str(if close { "\r\nConnection: close\r\n\r\n" } else { "\r\nConnection: keep-alive\r\n\r\n" })
+}
+
+pub fn reply_bytes(io : aio::Io, c : aio::Conn, o : Out, body : Bytes, lo : Int, hi : Int, status~ : String = "200 OK", close~ : Bool = false, as_json~ : Bool = false) -> Bool {
+  write_head(o, hi - lo, status, close, as_json); o.bytes(body, lo, hi); o.flush(io, c)
+}
+
+pub fn reply_str(io : aio::Io, c : aio::Conn, o : Out, body : String, status~ : String = "200 OK", close~ : Bool = false, as_json~ : Bool = false) -> Bool {
+  write_head(o, body.length(), status, close, as_json); o.str(body); o.flush(io, c)
 }

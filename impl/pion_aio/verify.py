@@ -269,12 +269,327 @@ def verify_gateway(runtime, interval):
         print(runtime, f"check_every={interval}", "gateway count, signature and digests OK")
 
 
+def verify_abort_reclaim():
+    """Deterministically verify both reply-before-abort and abort-before-late-reply reclaim slot 0."""
+    with tempfile.TemporaryDirectory(prefix="nb_abort_") as tmp, ExitStack() as stack:
+        listeners = [stack.enter_context(socket.create_server(("127.0.0.1", 0))) for _ in range(3)]
+        for listener in listeners:
+            listener.settimeout(3)
+        port, = run_one.alloc_ports(1)
+        ready = Path(tmp) / "gw.ready"
+        args = ["gateway", str(port), "1", str(ready), *(str(s.getsockname()[1]) for s in listeners)]
+        node = run_one.spawn_node("gateway", "pion_aio", "gateway_mesh", args, 1, Path(tmp))
+        try:
+            run_one.wait_file(ready, procs=[node[:2]])
+            auth_s, b0_s, b1_s = [stack.enter_context(s.accept()[0]) for s in listeners]
+            for s in (auth_s, b0_s, b1_s):
+                s.settimeout(3)
+            auth_f = stack.enter_context(auth_s.makefile("rb"))
+            b0_f = stack.enter_context(b0_s.makefile("rb"))
+            b1_f = stack.enter_context(b1_s.makefile("rb"))
+            body = json.dumps(dict(user="u1", token="t1", kind="F", seed=0, iters=1), separators=(",", ":")).encode()
+            req = b"POST /api/v1/query HTTP/1.1\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body
+
+            def open_query():
+                c = socket.create_connection(("127.0.0.1", port), timeout=3)
+                c.sendall(req)
+                ap = auth_f.readline().split()
+                bp = b0_f.readline().split()
+                check((ap[0], bp[0]), (b"AUTH", b"WORK"))
+                bid = int(bp[1])
+                return c, ap[1], bp[1], (bid & 65535, bid >> 16)
+
+            def read_ok(c, digest):
+                resp = http.client.HTTPResponse(c)
+                resp.begin()
+                check(resp.status, 200)
+                check(json.loads(resp.read()), dict(ok=True, count=1, sig="deadbeef", digest=digest))
+
+            seen_p1 = []
+            # Path 1 (4x): reply arrives on b0 before auth fails. Completing a follow-up
+            # query on the same FIFO b0 link proves dispatch already processed WOK bp1.
+            for n in range(1, 5):
+                with ExitStack() as es:
+                    c1, ap1, bp1, slot1 = open_query()
+                    es.callback(c1.close)
+                    seen_p1.append(slot1)
+                    c2, ap2, bp2, slot2 = open_query()
+                    es.callback(c2.close)
+                    check(slot2, (1, n))
+                    b0_s.sendall(b"WOK " + bp1 + b" " + str(100 + n).encode() + b"\n")
+                    b0_s.sendall(b"WOK " + bp2 + b" " + str(200 + n).encode() + b"\n")
+                    auth_s.sendall(b"AOK " + ap2 + b" 1 deadbeef\n")
+                    read_ok(c2, 200 + n)
+                    auth_s.sendall(b"BAD " + ap1 + b" 1 deadbeef\n")
+                    check(c1.recv(1), b"")
+            check(seen_p1, [(0, 1), (0, 2), (0, 3), (0, 4)])
+
+            # Path 2 (4x): auth fails first so abort sets discard=true before late WOK arrives.
+            # Track per-slot generation monotonicity and ensure only slots 0..1 are ever allocated.
+            max_idx = 1
+            last_gen = {0: 4, 1: 4}
+            for n in range(1, 5):
+                with ExitStack() as es:
+                    c, ap, bp, (idx, gen) = open_query()
+                    es.callback(c.close)
+                    check(idx <= 1, True)
+                    check(gen, last_gen[idx] + 1)
+                    last_gen[idx] = gen
+                    max_idx = max(max_idx, idx)
+                    auth_s.sendall(b"BAD " + ap + b" 1 deadbeef\n")
+                    check(c.recv(1), b"")
+                    b0_s.sendall(b"WOK " + bp + b" " + str(300 + n).encode() + b"\n")
+                    # Deterministic barrier: a fresh query completing on the same FIFO b0 link
+                    # proves dispatch already discarded the late WOK above (and returned no stale reply).
+                    cs, aps, bps, (sidx, sgen) = open_query()
+                    es.callback(cs.close)
+                    check(sidx <= 1, True)
+                    check(sgen, last_gen[sidx] + 1)
+                    last_gen[sidx] = sgen
+                    auth_s.sendall(b"AOK " + aps + b" 1 deadbeef\n")
+                    b0_s.sendall(b"WOK " + bps + b" " + str(400 + n).encode() + b"\n")
+                    read_ok(cs, 400 + n)
+            check(max_idx, 1)
+
+            # Final query verifies no leaked slots and clean response.
+            with ExitStack() as es:
+                cf, apf, bpf, (fidx, fgen) = open_query()
+                es.callback(cf.close)
+                check(fidx <= 1, True)
+                check(fgen, last_gen[fidx] + 1)
+                auth_s.sendall(b"AOK " + apf + b" 1 deadbeef\n")
+                b0_s.sendall(b"WOK " + bpf + b" 999\n")
+                read_ok(cf, 999)
+
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+            conn.request("POST", "/shutdown", b"")
+            for s, f in ((auth_s, auth_f), (b0_s, b0_f), (b1_s, b1_f)):
+                qp = f.readline().split()
+                check(qp[0], b"QUIT")
+                s.sendall(b"BYE " + qp[1] + b"\n")
+            check(conn.getresponse().status, 200)
+            conn.close()
+            check(node[1].wait(timeout=5), 0)
+            print("pion_aio deterministic abort drain (reply-first & abort-first) and slot reuse OK")
+        finally:
+            run_one.wait_and_rss([node], timeout=0.1)
+
+
+def _sync_shard(port, sid):
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as s, s.makefile("rb") as f:
+        s.sendall(f"G {sid} __sync__\n".encode())
+        check(f.readline(), f"N {sid}\n".encode())
+
+
+def verify_fragmented_lines():
+    """Cover P0 line_range_keep duplicate-keep subtraction across TCP splits and CRLF."""
+    with tempfile.TemporaryDirectory(prefix="nb_frag_") as tmp:
+        port, = run_one.alloc_ports(1)
+        ready = Path(tmp) / "shard.ready"
+        node = run_one.spawn_node("shard", "pion_aio", "kv_cluster", ["shard", str(port), "1", str(ready)], 1, Path(tmp))
+        try:
+            run_one.wait_file(ready, procs=[node[:2]])
+            for label, head, tail, expected in (
+                ("short-split", b"G 2 ", b"abc\n", b"N 2\n"),
+                ("long-split", b"G 2 key", b"abc\n", b"N 2\n"),
+                ("crlf-split", b"G 3 hel", b"lo\r", b"N 3\n"),
+            ):
+                with socket.create_connection(("127.0.0.1", port), timeout=3) as s, s.makefile("rb") as f:
+                    s.sendall(b"G 1 a\n")
+                    check(f.readline(), b"N 1\n")
+                    s.sendall(head)
+                    _sync_shard(port, 90)
+                    if label == "crlf-split":
+                        s.sendall(tail)
+                        _sync_shard(port, 91)
+                        s.sendall(b"\n")
+                    else:
+                        s.sendall(tail)
+                    check(f.readline(), expected)
+            # Multi-chunk byte-by-byte fragmented line with CRLF.
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as s, s.makefile("rb") as f:
+                s.sendall(b"G 1 a\n")
+                check(f.readline(), b"N 1\n")
+                for ch in (b"G", b" ", b"4", b" ", b"xyz", b"\r", b"\n"):
+                    s.sendall(ch)
+                    _sync_shard(port, 92)
+                check(f.readline(), b"N 4\n")
+                # Flush-on-error (P1-4): first valid reply must be sent before closing on bad frame.
+                s.sendall(b"G 5 a\nBAD 6 b\n")
+                check(f.readline(), b"N 5\n")
+                check(f.read(), b"")
+            # Strict single-byte op & field count checks (P1-4).
+            for bad in (b"GET 1 a\n", b"QUIT 1\n", b"D 1 extra\n", b"G 1 a extra\n"):
+                with socket.create_connection(("127.0.0.1", port), timeout=3) as s, s.makefile("rb") as f:
+                    s.sendall(bad)
+                    check(f.read(), b"")
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as s, s.makefile("rb") as f:
+                s.sendall(b"Q 99\n")
+                check(f.readline(), b"B 99\n")
+            check(node[1].wait(timeout=5), 0)
+            print("pion_aio fragmented TCP lines (P0), shard flush-on-error & strict ops (P1-4) OK")
+        finally:
+            run_one.wait_and_rss([node], timeout=0.1)
+
+
+def verify_protocol_guards():
+    """Cover P1-1 integer overflow/wrap, strict ACK, RPC reply fragmentation, backend overflow/id echo, auth flush."""
+    # 1. Coordinator: reject wrapped/overflowed ACK IDs, trailing ACK tokens, overflowing Content-Length, and handle fragmented RPC reply.
+    with tempfile.TemporaryDirectory(prefix="nb_guard_") as tmp, ExitStack() as stack:
+        listeners = [stack.enter_context(socket.create_server(("127.0.0.1", 0))) for _ in range(3)]
+        for listener in listeners:
+            listener.settimeout(3)
+        port, = run_one.alloc_ports(1)
+        ready = Path(tmp) / "coord.ready"
+        args = ["coord", str(port), "4", str(ready), *(str(s.getsockname()[1]) for s in listeners)]
+        node = run_one.spawn_node("coord", "pion_aio", "kv_cluster", args, 4, Path(tmp))
+        try:
+            run_one.wait_file(ready, procs=[node[:2]])
+            peers = [[stack.enter_context(s.accept()[0]) for _ in range(4)] for s in listeners]
+
+            def recv_cmd(shard, op):
+                readable, _, _ = select.select(peers[shard], [], [], 3)
+                link, = readable
+                link.settimeout(3)
+                with link.makefile("rb") as stream:
+                    parts = stream.readline().split()
+                check(parts[0], op)
+                return link, parts[1]
+
+            primary = fnv(b"k0000", 32) % 3
+            # Fragmented RPC reply on GET (P0 reply direction).
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
+                client.sendall(b"GET /kv/k0000 HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
+                link, rid = recv_cmd(primary, b"G")
+                link.sendall(b"V " + rid + b" ")
+                select.select([], [], [], 0.02)
+                link.sendall(b"fragval\r\n")
+                resp = http.client.HTTPResponse(client)
+                resp.begin()
+                check((resp.status, resp.read()), (200, b"fragval"))
+
+            # Overflowing Content-Length must be rejected immediately.
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
+                client.sendall(b"PUT /kv/k0000 HTTP/1.1\r\nContent-Length: 4294967299\r\n\r\nabc")
+                check(client.recv(1), b"")
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
+                client.sendall(b"PUT /kv/k0000 HTTP/1.1\r\nContent-Length: 18446744073709551619\r\n\r\nabc")
+                check(client.recv(1), b"")
+        finally:
+            run_one.wait_and_rss([node], timeout=0.1)
+
+    # Test each wrapped/overflowed/trailing ACK in its own coordinator so each closes a fresh link cleanly.
+    for bad_ack in (b"O 4295032832\n", b"O 18446744073709617152\n", b"O {ID} wrong\n"):
+        with tempfile.TemporaryDirectory(prefix="nb_ack_") as tmp, ExitStack() as stack:
+            listeners = [stack.enter_context(socket.create_server(("127.0.0.1", 0))) for _ in range(3)]
+            for listener in listeners:
+                listener.settimeout(3)
+            port, = run_one.alloc_ports(1)
+            ready = Path(tmp) / "coord.ready"
+            args = ["coord", str(port), "1", str(ready), *(str(s.getsockname()[1]) for s in listeners)]
+            node = run_one.spawn_node("coord", "pion_aio", "kv_cluster", args, 1, Path(tmp))
+            try:
+                run_one.wait_file(ready, procs=[node[:2]])
+                peers = [stack.enter_context(s.accept()[0]) for s in listeners]
+                for p in peers:
+                    p.settimeout(3)
+                primary = fnv(b"k0000", 32) % 3
+                with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
+                    client.sendall(b"PUT /kv/k0000 HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc")
+                    pa = peers[primary].makefile("rb").readline().split()
+                    pb = peers[(primary + 1) % 3].makefile("rb").readline().split()
+                    peers[primary].sendall(b"O " + pa[1] + b"\n")
+                    peers[(primary + 1) % 3].sendall(bad_ack.replace(b"{ID}", pb[1]))
+                    check(client.recv(1), b"")
+            finally:
+                run_one.wait_and_rss([node], timeout=0.1)
+
+    # 2. Gateway backend WORK overflow & ID leading-zero echo; auth flush-on-error.
+    with tempfile.TemporaryDirectory(prefix="nb_gwguard_") as tmp:
+        bport, aport = run_one.alloc_ports(2)
+        bready, aready = Path(tmp) / "b.ready", Path(tmp) / "a.ready"
+        bnode = run_one.spawn_node("backend", "pion_aio", "gateway_mesh", ["backend", str(bport), "1", str(bready), "0"], 1, Path(tmp))
+        anode = run_one.spawn_node("auth", "pion_aio", "gateway_mesh", ["auth", str(aport), "1", str(aready)], 1, Path(tmp))
+        try:
+            run_one.wait_file(bready, procs=[bnode[:2]])
+            run_one.wait_file(aready, procs=[anode[:2]])
+            with socket.create_connection(("127.0.0.1", bport), timeout=3) as s, s.makefile("rb") as f:
+                s.sendall(b"WORK 0007 F 1 1\n")
+                check(f.readline(), f"WOK 0007 {work(1, 1)}\n".encode())
+            for bad_work in (
+                b"WORK 0007 F 1 9223372036854775808\n",
+                b"WORK 0007 F 1 18446744073709617152\n",
+                b"WORK 0007 F 9223372036854775808 1\n",
+            ):
+                with socket.create_connection(("127.0.0.1", bport), timeout=3) as s, s.makefile("rb") as f:
+                    s.sendall(bad_work)
+                    check(f.read(), b"")
+            with socket.create_connection(("127.0.0.1", aport), timeout=3) as s, s.makefile("rb") as f:
+                s.sendall(b"AUTH 1 u1 t1\nBAD 2\n")
+                sig = fnv(b"u1:t1:secret", 32)
+                check(f.readline(), f"AOK 1 1 {sig:08x}\n".encode())
+                check(f.read(), b"")
+            # Clean shutdown.
+            with socket.create_connection(("127.0.0.1", bport), timeout=3) as s, s.makefile("rb") as f:
+                s.sendall(b"QUIT 1\n"); check(f.readline(), b"BYE 1\n")
+            with socket.create_connection(("127.0.0.1", aport), timeout=3) as s, s.makefile("rb") as f:
+                s.sendall(b"QUIT 1\n"); check(f.readline(), b"BYE 1\n")
+            check([bnode[1].wait(timeout=5), anode[1].wait(timeout=5)], [0, 0])
+        finally:
+            run_one.wait_and_rss([bnode, anode], timeout=0.1)
+    print("pion_aio overflow/wrap ACKs, fragmented RPC reply, backend WORK guards & auth flush-on-error OK")
+
+
+def verify_large_puts_and_ci_headers():
+    """Cover P1-3 (8170 B & 8192 B PUT bodies) and case-insensitive Content-Length."""
+    with cluster("kv_cluster", "pion_aio") as port:
+        for size in (8170, 8192):
+            body = bytes(65 + (i % 26) for i in range(size))
+            key = f"big{size}"
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                req = (f"PUT /kv/{key} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                       f"CoNtEnT-LeNgTh: {size}\r\n\r\n").encode() + body
+                s.sendall(req)
+                r = http.client.HTTPResponse(s); r.begin()
+                check((r.status, r.read()), (200, b"OK"))
+                s.sendall(f"GET /kv/{key} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n".encode())
+                r2 = http.client.HTTPResponse(s); r2.begin()
+                check((r2.status, r2.read()), (200, body))
+        # Reject >8192 B body (closing with unread body bytes may yield FIN or RST).
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+            s.sendall(b"PUT /kv/too_big HTTP/1.1\r\nContent-Length: 8193\r\n\r\n" + b"a" * 8193)
+            try:
+                check(s.recv(1), b"")
+            except ConnectionResetError:
+                pass
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("POST", "/shutdown", b"")
+        check(conn.getresponse().status, 200)
+        conn.close()
+    with cluster("gateway_mesh", "pion_aio", 0) as port:
+        body = json.dumps(dict(user="u001", token="tok_001", kind="F", seed=1, iters=64), separators=(",", ":")).encode()
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+            s.sendall(b"POST /api/v1/query HTTP/1.1\r\nHost: 127.0.0.1\r\nCoNtEnT-LeNgTh: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+            r = http.client.HTTPResponse(s); r.begin()
+            check(r.status, 200)
+            check(json.loads(r.read())["digest"], work(1, 64))
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("POST", "/shutdown", b"")
+        check(conn.getresponse().status, 200)
+        conn.close()
+    print("pion_aio 8170 B & 8192 B PUT bodies and mixed-case Content-Length OK")
+
+
 if __name__ == "__main__":
     expected = reference_kv()
     for runtime in ("go", "pion", "beamc", "pion_aio"):
         verify_kv(runtime, expected)
         asyncio.run(verify_parallel(runtime))
         verify_gateway(runtime, 0)
-    for interval in (32768, 65536):
+    for interval in (32768, 65536, 262144, 524288):
         verify_gateway("pion_aio", interval)
     verify_quorum()
+    verify_abort_reclaim()
+    verify_fragmented_lines()
+    verify_protocol_guards()
+    verify_large_puts_and_ci_headers()

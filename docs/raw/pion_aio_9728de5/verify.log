@@ -1,0 +1,32 @@
+go C=1 {'reqs': 10000, 'errors': 0, 'puts': 2046, 'gets': 7954, 'digest': '661:e85153a868fecf,668:83fb1712ec7e0d,671:6baa44ba8480c2', 'resp_hash': '76a116e10aec1c55'}
+go 256 disjoint keys 167:15b25bdc8981bb,175:dbe722c44b0fea,170:ce557918c28e51
+go check_every=0 gateway count, signature and digests OK
+pion C=1 {'reqs': 10000, 'errors': 0, 'puts': 2046, 'gets': 7954, 'digest': '661:e85153a868fecf,668:83fb1712ec7e0d,671:6baa44ba8480c2', 'resp_hash': '76a116e10aec1c55'}
+pion 256 disjoint keys 167:15b25bdc8981bb,175:dbe722c44b0fea,170:ce557918c28e51
+pion check_every=0 gateway count, signature and digests OK
+beamc C=1 {'reqs': 10000, 'errors': 0, 'puts': 2046, 'gets': 7954, 'digest': '661:e85153a868fecf,668:83fb1712ec7e0d,671:6baa44ba8480c2', 'resp_hash': '76a116e10aec1c55'}
+beamc 256 disjoint keys 167:15b25bdc8981bb,175:dbe722c44b0fea,170:ce557918c28e51
+beamc check_every=0 gateway count, signature and digests OK
+pion_aio C=1 {'reqs': 10000, 'errors': 0, 'puts': 2046, 'gets': 7954, 'digest': '661:e85153a868fecf,668:83fb1712ec7e0d,671:6baa44ba8480c2', 'resp_hash': '76a116e10aec1c55'}
+pion_aio 256 disjoint keys 167:15b25bdc8981bb,175:dbe722c44b0fea,170:ce557918c28e51
+pion_aio 256 pipelined WORK replies on one backend link OK
+pion_aio check_every=0 gateway count, signature and digests OK
+pion_aio 256 pipelined WORK replies on one backend link OK
+pion_aio check_every=32768 gateway count, signature and digests OK
+pion_aio 256 pipelined WORK replies on one backend link OK
+pion_aio check_every=65536 gateway count, signature and digests OK
+pion_aio 256 pipelined WORK replies on one backend link OK
+pion_aio check_every=262144 gateway count, signature and digests OK
+pion_aio 256 pipelined WORK replies on one backend link OK
+pion_aio check_every=524288 gateway count, signature and digests OK
+pion_aio 64 multiplexed GETs, reversed replies on four links OK
+pion_aio W=2 parallel fan-out, delayed ACK, wrong ACK and EOF OK
+pion_aio deterministic abort drain (reply-first & abort-first) and slot reuse OK
+pion_aio fragmented TCP lines (P0), shard flush-on-error & strict ops (P1-4) OK
+pion_aio overflow/wrap ACKs, fragmented RPC reply, backend WORK guards & auth flush-on-error OK
+pion_aio 256 pipelined WORK replies on one backend link OK
+pion_aio 8170 B & 8192 B PUT bodies and mixed-case Content-Length OK
+EPOLL auth0: rings=0 role=auth backend=fibers cores=4 check_every=0 reason=epoll, since io_uring_setup: Function not implemented
+EPOLL backend1: rings=0 role=backend backend=fibers cores=4 check_every=262144 reason=epoll, since io_uring_setup: Function not implemented
+EPOLL backend2: rings=0 role=backend backend=fibers cores=4 check_every=262144 reason=epoll, since io_uring_setup: Function not implemented
+EPOLL gateway3: rings=0 role=gateway backend=fibers cores=4 check_every=0 reason=epoll, since io_uring_setup: Function not implemented
