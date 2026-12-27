@@ -1,0 +1,108 @@
+Netbench base 3a0e90339f2f987295aff86b9291dfe151e58995
+pion-native 79ca3d019cd6c168ee1a296a2212ff538595224c (aio-v0.13.1)
+Sun Dec 27 01:01:20 AM UTC 2026
+Linux 6.12.122+deb13-amd64 x86_64
+cc (Debian 14.2.0-19) 14.2.0
+go version go1.24.4 linux/amd64
+ldd (Debian GLIBC 2.41-12+deb13u6) 2.41
+GNU ld (GNU Binutils for Debian) 2.44
+tc.tar.gz: OK
+2894758fc028508d72e2bdca2bb5d87ce6957cbe586da1992593927bcfe54072  pion-0.2.0-linux-x86_64.tar.gz
+pionc 0.2.0 (amd64_sysv, abi pionc-v0.51, self-hosted) git_rev=220f12b217128660ea0c2128ca68042cb0aba43b compiler_id=v1:c912eea1f167de648385df5d2b53dbe61a9eb94158b08a0b6a442125ab33f5f1:11afdbf5726ce86f8a26c3b1ee6a9797682f2db00f37c73cecab39b0400c22a2 qbe_src_id=f48af177fb2c42bde8400112d037528f88f174376f08c9937b6d56b682054964
+a35087f37acc00a67d105f53217e2c68ee23ff5be56664868be38a5b5808aa16  bin/pionc
+7203dda6f58615d180e8824651143d427cbda7197ff14b98745f14b17ed37fbd  bin/qbe
+236d1243370f6f87c7b2d5c11ae87f5bbddd9e76a0e56fd490813c9fcb8fb15e  lib/libpionrt.a
+pionc check --locked --offline wire OK
+pionc check --locked --offline kv_cluster OK
+pionc check --locked --offline gateway_mesh OK
+In file included from bench_pubsub.c:1:
+bench_common.h:131:12: warning: ‘tcp_connect_nb’ defined but not used [-Wunused-function]
+  131 | static int tcp_connect_nb(const char *host, int port) {
+      |            ^~~~~~~~~~~~~~
+bench_common.h:63:13: warning: ‘crc32_init_table’ defined but not used [-Wunused-function]
+   63 | static void crc32_init_table(void) {
+      |             ^~~~~~~~~~~~~~~~
+In file included from bench_kv.c:1:
+bench_common.h:131:12: warning: ‘tcp_connect_nb’ defined but not used [-Wunused-function]
+  131 | static int tcp_connect_nb(const char *host, int port) {
+      |            ^~~~~~~~~~~~~~
+bench_common.h:63:13: warning: ‘crc32_init_table’ defined but not used [-Wunused-function]
+   63 | static void crc32_init_table(void) {
+      |             ^~~~~~~~~~~~~~~~
+In file included from bench_raft.c:1:
+bench_common.h:131:12: warning: ‘tcp_connect_nb’ defined but not used [-Wunused-function]
+  131 | static int tcp_connect_nb(const char *host, int port) {
+      |            ^~~~~~~~~~~~~~
+In file included from bench_gateway.c:1:
+bench_common.h:131:12: warning: ‘tcp_connect_nb’ defined but not used [-Wunused-function]
+  131 | static int tcp_connect_nb(const char *host, int port) {
+      |            ^~~~~~~~~~~~~~
+bench_common.h:63:13: warning: ‘crc32_init_table’ defined but not used [-Wunused-function]
+   63 | static void crc32_init_table(void) {
+      |             ^~~~~~~~~~~~~~~~
+cc -O2 -Wall -Wextra -pthread -o bench_kv bench_kv.c
+cc -O2 -Wall -Wextra -pthread -o bench_pubsub bench_pubsub.c
+cc -O2 -Wall -Wextra -pthread -o bench_raft bench_raft.c
+cc -O2 -Wall -Wextra -pthread -o bench_gateway bench_gateway.c
+cc -O2 -Wall -Wextra -o rss_wrap rss_wrap.c
+cc -O2 -Wall -Wextra -o cpu_burner cpu_burner.c
+pion_build_kv_cluster_ms=332 size=77856 stripped=65392
+pion_build_pubsub_mesh_ms=353 size=77272 stripped=65408
+pion_build_raft_log_ms=316 size=77816 stripped=65400
+pion_build_gateway_mesh_ms=1486 size=106568 stripped=90304
+pion_aio_build_kv_cluster_ms=5528 size=201560 stripped=172688
+pion_aio_build_gateway_mesh_ms=270 size=221536 stripped=189320
+go_build_kv_cluster_ms=15566 size=3310356 stripped=2179364
+go_build_pubsub_mesh_ms=798 size=3261404 stripped=2146596
+go_build_raft_log_ms=871 size=3294650 stripped=2171172
+go_build_gateway_mesh_ms=1856 size=3850707 stripped=2543908
+0000000000020620 T pion_aio_send
+0000000000023237 T pion_rc_new_tid
+00000000000235d3 T pion_rc_set_tid
+000000000001dc70 T __wrap_pion_chan_send
+String dump of section '.comment':
+  [     0]  GCC: (Debian 14.2.0-19) 14.2.0
+0000000000023610 T pion_aio_check
+0000000000023710 T pion_aio_send
+00000000000266d7 T pion_rc_new_tid
+0000000000026a73 T pion_rc_set_tid
+0000000000020d30 T __wrap_pion_chan_send
+String dump of section '.comment':
+  [     0]  GCC: (Debian 14.2.0-19) 14.2.0
+0efdd01b81dd162f2b09fa03f343beb0daafb945db52c61f58ce007668e934c6  harness/bench_kv
+1c8f58f6a2db4043ea7563ec184fc8cf8d422f4af922e0302c83709ff6c62fe0  harness/bench_gateway
+0883988d96db3c71559acca15769efc4678533cb06f86f68ad5eb67656f930c4  harness/rss_wrap
+dc35775090aaaac3b3da7f7a9b2156b9f1e3a50bdb416c3d7503769f08d55c07  harness/cpu_burner
+14df5c022ebb59374cd74506b5d5a5e105c794c88ba91168ef8ae8a0b23365fa  impl/pion_aio/bin/kv_cluster
+da0538194bb8393f73127e05f5768c09d2c4a6d37a6f550b90497192fc626e05  impl/pion_aio/bin/kv_cluster.stripped
+dada5b54fbeb7333eb1fdd8d9b0d17ab1b968336da04e5273e6d10881216d8ff  impl/pion_aio/bin/gateway_mesh
+3b7fc12af4b9abd67594e98fbc9083b4d23239a5abd251dfd4754707fe867449  impl/pion_aio/bin/gateway_mesh.stripped
+1a869931597c9d845cd77e9ee4d34aeac5e6dd19e682d8e80fa3b5f3d0c0b9c9  impl/pion/bin/kv_cluster
+0cf7398501a8e9196e0343497580df4e4c18fa5d32690e5dcda26adbfcaffd84  impl/pion/bin/kv_cluster.stripped
+51659d27b31f22290f01acd389ec6bc24e8506bbd87898ee2ab31feb4eb2ba40  impl/pion/bin/gateway_mesh
+d30525d3125e8f194d624113423eaa800f5207b6876e826f41af78055cba2eb9  impl/pion/bin/gateway_mesh.stripped
+f03ff0a20b43a6a9edde7b3fe30a4e816598e410a66cc0394a482176cc6dad03  impl/go/bin/kv_cluster
+17831f96b9b0bb3e59afe3a387030ce59ba8dba4fd9a0c5b01eef186785334af  impl/go/bin/kv_cluster.stripped
+56f292027296a8c609228086587d57c10bf4fdb186cf2b56843600988e642b29  impl/go/bin/gateway_mesh
+dc31cf5887714ef350c84e99b0f61b838dc22ab37685da6ce47432c09c049bb1  impl/go/bin/gateway_mesh.stripped
+d4d48d623e8cb58220f581fff4f5b04dbc3515621a58b36292d1983a53c218bd  impl/pion_aio/kv_cluster/src/main.pion
+2d6e7a24633129cfdd7d2d7b218a0906d309b885e311b0b89a5af572a4ba04e6  impl/pion_aio/gateway_mesh/src/main.pion
+ac3015e7f756173e74fdd526d7d4a510a3485dd683c260fb50a657369980453e  impl/pion/kv_cluster/src/main.pion
+d7b81ef7cc9b2f5419b23c5c69a26f5048204dd17f90db91d96b447dc368ddeb  impl/pion/gateway_mesh/src/main.pion
+1ddc7e1a552d67cb7f1efae7cf21e5b14463cbd3d3faaf49a0a9af96c8705ae1  impl/pion_aio/wire/src/rpc.pion
+9c830d712c96174ee5786332d793bf939d7a4acdcda581d04db0f6c1e4f5ca0b  impl/pion_aio/wire/src/wire.pion
+55e4f6f2db2c7a6460e9e0fc26d9fd6283df5ba197ea6b1904262c7c1b538c6f  impl/go/cmd/kv_cluster/main.go
+ff9b3e07294de7da4338f424adcaaafd8ef938553c56e2abf29a948d9500c688  impl/go/cmd/gateway_mesh/main.go
+4c4125cf2d0b486d9389ebbc297ca0b922ae03099f1a8c41775eec3d4521b489  impl/elixir/lib/kv_cluster.ex
+7f1aa8298009e8c5a73ad668e755f2054f42884ee0684e176610cf0181f380a9  impl/elixir/lib/gateway_mesh.ex
+f8ce5414a21e4ba53c774312dd1ca92903b350b1702e44d6e274748dfd8aa714  scripts/run_one.py
+Reused beamc AOT binaries from the 2026-12-27 daily run (the build times and strip sizes below are from docs/raw/build_metrics_daily_2026-12-27.log).
+Elixir 1.20.5 / OTP 29
+beamc_commit=b2ad37cbde6744c770ef85a648456dae5a167141
+beamc_build_kv_cluster_ms=4676 size=18795256 stripped=18795248
+beamc_build_gateway_mesh_ms=4156 size=18796280 stripped=18796272
+62d26a5feebfe80f18fddee4340175735bb1f68742fc2a8a12884882e41f6d58  impl/elixir/bin_aot/kv_cluster
+5e9e12bac4a473c114dcdb5f28050ec0f390bade8b65f7e25e370ff1db9248ca  impl/elixir/bin_aot/gateway_mesh
+18795256 impl/elixir/bin_aot/kv_cluster
+18796280 impl/elixir/bin_aot/gateway_mesh
+37591536 total

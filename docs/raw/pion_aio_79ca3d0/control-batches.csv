@@ -1,0 +1,6 @@
+series,batch,started_utc,ended_utc,state,exit_code,completed_in_batch,cumulative,incomplete_launch_logged
+control,01,2026-12-27T03:04:49.600Z,2026-12-27T03:11:38.640Z,exited,0,58,58,
+control,02,2026-12-27T03:11:48.430Z,2026-12-27T03:15:44.594Z,exited,0,11,69,
+control,03,2026-12-27T03:15:54.060Z,2026-12-27T03:22:41.364Z,exited,0,38,107,
+control,04,2026-12-27T03:22:48.550Z,2026-12-27T03:25:51.121Z,exited,0,0,107,
+control,05,2026-12-27T03:25:59.390Z,2026-12-27T03:27:05.449Z,exited,0,1,108,

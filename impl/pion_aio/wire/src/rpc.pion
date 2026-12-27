@@ -1,7 +1,7 @@
 import "aio"
 
 // As in Go, one reader per persistent link routes out-of-order replies by
-// request id. Only the write is serialized. Never wait while holding pending.
+// request id. Never wait while holding pending.
 struct Pending {
   mut closed : Bool
   calls : Map[Int, Channel[String]]
@@ -9,7 +9,6 @@ struct Pending {
 
 struct Link {
   conn : aio::Conn
-  writer : aio::Lock[Unit]
   pending : Mutex[Pending]
 }
 
@@ -57,7 +56,6 @@ pub fn dial(io : aio::Io, g : Option[Scope], port : Int, workers : Int) -> Resul
     let c = io.connect("127.0.0.1", port)?
     let link = Link::{
       conn: c,
-      writer: aio::Lock::new(()),
       pending: Mutex::new(Pending::{ closed: false, calls: Map::new() }),
     }
     let _ = io.concurrent(g, fn() { dispatch(io, link) })?
@@ -77,9 +75,11 @@ pub fn Pool::call(p : Pool, io : aio::Io, op : String, args : String) -> Option[
   })
   if !registered { return None }
   let msg = "\{op} \{id}\{args}\n".to_bytes()
-  match io.lock(link.writer, fn(token) { (token, io.send(link.conn, msg)) }) {
-    Ok(Ok(_)) => ()
-    _ => { let _ = remove(link, id); io.close(link.conn); return None }
+  // One send per frame. aio keeps concurrent sends whole and can batch them.
+  if io.send(link.conn, msg) is Err(_) {
+    let _ = remove(link, id)
+    io.close(link.conn)
+    return None
   }
   match io.take(ch) {
     Ok(reply) => reply

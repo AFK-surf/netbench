@@ -4,8 +4,8 @@ version = 1
 [[package]]
 name = "aio"
 git = "https://github.com/AFK-surf/pion-native.git"
-ref = "rev:9ec636c3c3bdd34d5fc96a1eb14a449f2a91808b"
-rev = "9ec636c3c3bdd34d5fc96a1eb14a449f2a91808b"
+ref = "rev:79ca3d019cd6c168ee1a296a2212ff538595224c"
+rev = "79ca3d019cd6c168ee1a296a2212ff538595224c"
 subdir = "packages/aio"
 
 [[package]]

@@ -1,0 +1,19 @@
+go C=1 {'reqs': 10000, 'errors': 0, 'puts': 2046, 'gets': 7954, 'digest': '661:e85153a868fecf,668:83fb1712ec7e0d,671:6baa44ba8480c2', 'resp_hash': '76a116e10aec1c55'}
+go 256 disjoint keys 167:15b25bdc8981bb,175:dbe722c44b0fea,170:ce557918c28e51
+go check_every=0 gateway count, signature and digests OK
+pion C=1 {'reqs': 10000, 'errors': 0, 'puts': 2046, 'gets': 7954, 'digest': '661:e85153a868fecf,668:83fb1712ec7e0d,671:6baa44ba8480c2', 'resp_hash': '76a116e10aec1c55'}
+pion 256 disjoint keys 167:15b25bdc8981bb,175:dbe722c44b0fea,170:ce557918c28e51
+pion check_every=0 gateway count, signature and digests OK
+beamc C=1 {'reqs': 10000, 'errors': 0, 'puts': 2046, 'gets': 7954, 'digest': '661:e85153a868fecf,668:83fb1712ec7e0d,671:6baa44ba8480c2', 'resp_hash': '76a116e10aec1c55'}
+beamc 256 disjoint keys 167:15b25bdc8981bb,175:dbe722c44b0fea,170:ce557918c28e51
+beamc check_every=0 gateway count, signature and digests OK
+pion_aio C=1 {'reqs': 10000, 'errors': 0, 'puts': 2046, 'gets': 7954, 'digest': '661:e85153a868fecf,668:83fb1712ec7e0d,671:6baa44ba8480c2', 'resp_hash': '76a116e10aec1c55'}
+pion_aio 256 disjoint keys 167:15b25bdc8981bb,175:dbe722c44b0fea,170:ce557918c28e51
+pion_aio 256 pipelined WORK replies on one backend link OK
+pion_aio check_every=0 gateway count, signature and digests OK
+pion_aio 256 pipelined WORK replies on one backend link OK
+pion_aio check_every=32768 gateway count, signature and digests OK
+pion_aio 256 pipelined WORK replies on one backend link OK
+pion_aio check_every=65536 gateway count, signature and digests OK
+pion_aio 64 multiplexed GETs, reversed replies on four links OK
+pion_aio W=2 parallel fan-out, delayed ACK, wrong ACK and EOF OK

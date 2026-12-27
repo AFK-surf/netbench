@@ -1,0 +1,17 @@
+Linux 6.18.71 x86_64
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+NAME="Debian GNU/Linux"
+CPU(s):              4
+Model name:          l4h paravirtual vCPU
+Thread(s) per core:  2
+Core(s) per socket:  2
+Socket(s):           1
+MemTotal:        8150692 kB
+SwapTotal:       2097148 kB
+2.37 5.26 9.49 2/530 923661
+ldd (Debian GLIBC 2.41-12+deb13u5) 2.41
+Python 3.13.5
+65536
+Sun Dec 27 01:16:13 AM UTC 2026
+Cpus_allowed_list:	0-3
+io_uring_disabled=0
