@@ -53,7 +53,7 @@ def _row_require_pos(r: dict, field: str, ctx: str) -> float:
 
 
 def _row_require_errors(r: dict, ctx: str) -> int:
-    errs = r.get("errors", 0)
+    errs = r.get("errors")
     if not isinstance(errs, int) or isinstance(errs, bool) or errs < 0:
         raise ValueError(f"invalid errors field {ctx} value={errs!r}")
     return errs

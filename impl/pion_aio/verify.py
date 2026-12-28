@@ -931,11 +931,11 @@ def verify_pubsub_adversarial():
                 check(f_ts.readline(), b"SUBOK tcpt\n")
                 f_ts.close()
                 stack.callback(tcp_sub.close)
-                # Send a small burst (600 msgs << 4096 channel cap) with 4 KB payload (~2.4 MB) to fill kernel TCP buffers.
+                # Send a burst (1200 msgs << 4096 channel cap) with 4 KB payload (~4.8 MB) to fill kernel TCP buffers.
                 with socket.create_connection(("127.0.0.1", cps[0]), timeout=5) as fp, fp.makefile("rb") as fpf:
                     fp.settimeout(5)
                     big = "Z" * 4096
-                    for i in range(1, 601):
+                    for i in range(1, 1201):
                         fp.sendall(f"PUB tcpt {i} 0 1000 {big}\n".encode())
                         check(fpf.readline(), f"PUBOK {i}\n".encode())
                 time.sleep(0.05)
@@ -1333,6 +1333,7 @@ def verify_daily_charts_validation():
     def write_jsonl(path, runtimes, regime, is_hol=False, rounds=3, drop_field=None, drop_one_round=None):
         lines = []
         scs = ("gateway_mesh_hol",) if is_hol else tuple(s for s, *_ in gdc.OVERVIEW_SCENARIOS)
+        dropped_once = False
         for sc in scs:
             for rt in runtimes:
                 nr = rounds - 1 if drop_one_round == (sc, rt) else rounds
@@ -1344,8 +1345,9 @@ def verify_daily_charts_validation():
                         tk = dict((s, t) for s, t, *_ in gdc.OVERVIEW_SCENARIOS)[sc]
                         pk = dict((s, p) for s, _, p, *_ in gdc.OVERVIEW_SCENARIOS)[sc]
                         row.update({tk: 100.0, pk: 1000.0})
-                    if drop_field and (sc, rt) == drop_field[0]:
+                    if drop_field and not dropped_once and (sc, rt) == drop_field[0]:
                         row.pop(drop_field[1], None)
+                        dropped_once = True
                     lines.append(json.dumps(row))
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -1404,6 +1406,22 @@ def verify_daily_charts_validation():
             try:
                 run_main(bad_fld, ch, co, coh, pn, ph, po, poh)
                 raise AssertionError("expected ValueError for missing raw qps")
+            except ValueError:
+                pass
+            # Single normal row missing errors.
+            bad_err = td / "bad_err.jsonl"
+            write_jsonl(bad_err, rts7, "normal", False, drop_field=(("kv_cluster", "pion_aio"), "errors"))
+            try:
+                run_main(bad_err, ch, co, coh, pn, ph, po, poh)
+                raise AssertionError("expected ValueError for missing normal errors")
+            except ValueError:
+                pass
+            # Single HoL row missing errors.
+            bad_herr = td / "bad_herr.jsonl"
+            write_jsonl(bad_herr, rts7, "normal", True, drop_field=(("gateway_mesh_hol", "pion_aio"), "errors"))
+            try:
+                run_main(cn, bad_herr, co, coh, pn, ph, po, poh)
+                raise AssertionError("expected ValueError for missing HoL errors")
             except ValueError:
                 pass
             # Missing 1 round must show 209/210 in overview title.
