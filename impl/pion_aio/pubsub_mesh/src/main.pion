@@ -126,7 +126,7 @@ fn out_str_fast(o : wire::Out, s : String) -> Unit {
   o.len = o.len + n
 }
 
-fn writer_loop(io : aio::Io, c : aio::Conn, ch : Channel[String]) -> Unit {
+fn writer_loop(io : aio::Io, c : aio::Conn, ch : Channel[String], done_ch : Channel[Unit]) -> Unit {
   let o = wire::out(16384)
   let batch : Array[String] = Array::with_capacity(64)
   while true {
@@ -144,10 +144,12 @@ fn writer_loop(io : aio::Io, c : aio::Conn, ch : Channel[String]) -> Unit {
     if !o.flush(io, c) {
       ch.close()
       io.close(c)
+      done_ch.close()
       return
     }
   }
   ch.close()
+  done_ch.close()
 }
 
 fn dial_retry(io : aio::Io, port : Int) -> Result[aio::Conn, aio::IoError] {
@@ -189,12 +191,27 @@ fn client_conn(io : aio::Io, c : aio::Conn, b : Broker) -> Unit {
     let tmp = wire::out(256)
     let cache = new_cache(b.empty)
     let mut sub_opt : Option[Channel[String]] = None
+    let mut done_opt : Option[Channel[Unit]] = None
     while r.line_range() {
       if wire::eq_str(r.buf, r.lo, r.hi, "QUIT") {
         quit_now = true
         if sub_opt is Some(sch) {
-          let _ = sch.try_send("BYE\n")
+          let bye_sent = sch.try_send("BYE\n") is Ok(true)
           sch.close()
+          if !bye_sent {
+            io.close(c)
+            io.cancel_group(cg)
+            return
+          }
+          if done_opt is Some(dch) {
+            let _ = io.group(fn(tg) {
+              let _ = io.start(tg, fn() {
+                if io.sleep(500L) is Ok(_) { io.close(c) }
+              })
+              let _ = io.take(dch)
+              io.cancel_group(tg)
+            })
+          }
         } else {
           o.str("BYE\n")
           let _ = o.flush(io, c)
@@ -215,12 +232,15 @@ fn client_conn(io : aio::Io, c : aio::Conn, b : Broker) -> Unit {
           None => {
             if o.len > 0 && !o.flush(io, c) { break }
             let ch : Channel[String] = Channel::new(4096)
+            let dch : Channel[Unit] = Channel::new(1)
             sub_id = b.next_sub_id.fetch_add(1).to_int64() + 1L
-            if io.start(cg, fn() { writer_loop(io, c, ch) }) is Err(_) {
+            if io.start(cg, fn() { writer_loop(io, c, ch, dch) }) is Err(_) {
               ch.close()
+              dch.close()
               return
             }
             sub_opt = Some(ch)
+            done_opt = Some(dch)
             ch
           }
         }
@@ -321,8 +341,10 @@ pub fn main(w : World) -> Int {
     })?
     let p0_conn = dial_retry(io, peer1_port)?
     let p1_conn = dial_retry(io, peer2_port)?
-    io.start(g, fn() { writer_loop(io, p0_conn, peer0) })?
-    io.start(g, fn() { writer_loop(io, p1_conn, peer1) })?
+    let p0_done : Channel[Unit] = Channel::new(1)
+    let p1_done : Channel[Unit] = Channel::new(1)
+    io.start(g, fn() { writer_loop(io, p0_conn, peer0, p0_done) })?
+    io.start(g, fn() { writer_loop(io, p1_conn, peer1, p1_done) })?
     if ready.length() > 0 && fs_write(w, ready, "READY\n") is Err(_) {
       return Err(aio::IoError::Invalid)
     }
