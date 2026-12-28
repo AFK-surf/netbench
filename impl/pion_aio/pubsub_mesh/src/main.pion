@@ -1,0 +1,302 @@
+import "aio"
+import "wire"
+
+struct Broker {
+  topics : Mutex[Map[String, ImmArray[Channel[String]]]]
+  sub_gen : AtomicInt
+  empty : ImmArray[Channel[String]]
+  peer0 : Channel[String]
+  peer1 : Channel[String]
+  mesh_ln : aio::Listener
+  client_ln : aio::Listener
+}
+
+struct TopicCache {
+  keys : Array[String]
+  vals : Array[ImmArray[Channel[String]]]
+  mut gen : Int
+}
+
+fn new_cache() -> TopicCache {
+  let keys : Array[String] = Array::with_capacity(32)
+  let vals : Array[ImmArray[Channel[String]]] = Array::with_capacity(32)
+  let empty : ImmArray[Channel[String]] = ImmArray::from_array([])
+  for _ in 0..<32 {
+    keys.push("")
+    vals.push(empty)
+  }
+  TopicCache::{ keys: keys, vals: vals, gen: -1 }
+}
+
+fn subscribe(b : Broker, topic : String, ch : Channel[String]) -> Unit {
+  b.topics.with_lock(fn(m) {
+    let next = match m.get(topic) {
+      Some(old) => {
+        let arr : Array[Channel[String]] = Array::with_capacity(old.length() + 1)
+        for i in 0..<old.length() { arr.push(old[i]) }
+        arr.push(ch)
+        ImmArray::from_array(arr)
+      }
+      None => ImmArray::from_array([ch])
+    }
+    m.set(topic, next)
+  })
+  let _ = b.sub_gen.fetch_add(1)
+}
+
+fn lookup_topic(b : Broker, cache : TopicCache, buf : Bytes, lo : Int, hi : Int) -> ImmArray[Channel[String]] {
+  let g = b.sub_gen.load()
+  if g != cache.gen {
+    for i in 0..<32 { cache.keys[i] = "" }
+    cache.gen = g
+  }
+  let slot = (wire::fnv32_bytes(buf, lo, hi) & 31L).to_int()
+  let ck = cache.keys[slot]
+  if ck.length() > 0 && wire::eq_str(buf, lo, hi, ck) {
+    return cache.vals[slot]
+  }
+  let topic = buf.view(lo, hi).to_string()
+  let subs = b.topics.with_lock(fn(m) {
+    match m.get(topic) {
+      Some(s) => s
+      None => b.empty
+    }
+  })
+  cache.keys[slot] = topic
+  cache.vals[slot] = subs
+  subs
+}
+
+fn put_fast(io : aio::Io, ch : Channel[String], msg : String) -> Bool {
+  match ch.try_send(msg) {
+    Ok(sent) => sent
+    Err(_) => io.put(ch, msg) is Ok(true)
+  }
+}
+
+fn deliver_local(io : aio::Io, b : Broker, cache : TopicCache, buf : Bytes, lo : Int, hi : Int, msg : String) -> Unit {
+  let subs = lookup_topic(b, cache, buf, lo, hi)
+  for i in 0..<subs.length() {
+    // Closed subscriber channel returns Ok(false) immediately; never block other subscribers.
+    let _ = put_fast(io, subs[i], msg)
+  }
+}
+
+fn build_prefixed(tmp : wire::Out, p0 : Byte, p1 : Byte, p2 : Byte, buf : Bytes, lo : Int, hi : Int) -> String {
+  tmp.reset()
+  tmp.ensure(5 + (hi - lo))
+  tmp.buf[0] = p0
+  tmp.buf[1] = p1
+  tmp.buf[2] = p2
+  tmp.buf[3] = b' '
+  tmp.len = 4
+  tmp.bytes(buf, lo, hi)
+  tmp.byte(b'\n')
+  tmp.buf.view(0, tmp.len).to_string()
+}
+
+fn out_str_fast(o : wire::Out, s : String) -> Unit {
+  let n = s.length()
+  if n == 0 { return }
+  o.ensure(n)
+  o.buf.copy_from_string(o.len, s, 0, n)
+  o.len = o.len + n
+}
+
+fn writer_loop(io : aio::Io, c : aio::Conn, ch : Channel[String]) -> Unit {
+  let o = wire::out(16384)
+  let batch : Array[String] = Array::with_capacity(64)
+  while true {
+    let first = match io.take(ch) {
+      Ok(Some(m)) => m
+      _ => break
+    }
+    o.reset()
+    out_str_fast(o, first)
+    batch.clear()
+    let _ = ch.try_drain(batch, 63)
+    for i in 0..<batch.length() {
+      out_str_fast(o, batch[i])
+    }
+    if !o.flush(io, c) {
+      ch.close()
+      io.close(c)
+      return
+    }
+  }
+  ch.close()
+}
+
+fn dial_retry(io : aio::Io, port : Int) -> Result[aio::Conn, aio::IoError] {
+  let mut last = aio::IoError::Invalid
+  for _ in 0..<200 {
+    match io.connect("127.0.0.1", port) {
+      Ok(c) => return Ok(c)
+      Err(e) => {
+        last = e
+        io.sleep(10L)?
+      }
+    }
+  }
+  Err(last)
+}
+
+fn mesh_conn(io : aio::Io, c : aio::Conn, b : Broker) -> Unit {
+  let r = wire::reader(io, c, capacity=65536)
+  let tmp = wire::out(256)
+  let cache = new_cache()
+  while r.line_range() {
+    let s1 = wire::find_sp(r.buf, r.lo, r.hi)
+    if s1 <= r.lo || !wire::eq_str(r.buf, r.lo, s1, "FWD") { continue }
+    let s2 = wire::find_sp(r.buf, s1 + 1, r.hi)
+    if s2 <= s1 + 1 { continue }
+    let msg = build_prefixed(tmp, b'M', b'S', b'G', r.buf, s1 + 1, r.hi)
+    deliver_local(io, b, cache, r.buf, s1 + 1, s2, msg)
+  }
+  io.close(c)
+}
+
+fn client_conn(io : aio::Io, c : aio::Conn, b : Broker) -> Unit {
+  let _ = io.group(fn(cg) {
+    let r = wire::reader(io, c, capacity=16384)
+    let o = wire::out(4096)
+    let tmp = wire::out(256)
+    let cache = new_cache()
+    let mut sub_opt : Option[Channel[String]] = None
+    while r.line_range() {
+      if wire::eq_str(r.buf, r.lo, r.hi, "QUIT") {
+        if sub_opt is Some(sch) {
+          sch.close()
+        } else {
+          o.str("BYE\n")
+          let _ = o.flush(io, c)
+        }
+        io.close_listener(b.client_ln)
+        io.close_listener(b.mesh_ln)
+        io.close(c)
+        return
+      }
+      let s1 = wire::find_sp(r.buf, r.lo, r.hi)
+      if s1 <= r.lo { break }
+      if wire::eq_str(r.buf, r.lo, s1, "SUB") {
+        let mut t_lo = s1 + 1
+        let mut t_hi = r.hi
+        while t_lo < t_hi && (r.buf[t_lo] == b' ' || r.buf[t_lo] == b'\t') { t_lo = t_lo + 1 }
+        while t_hi > t_lo && (r.buf[t_hi - 1] == b' ' || r.buf[t_hi - 1] == b'\t') { t_hi = t_hi - 1 }
+        if t_hi <= t_lo || wire::find_sp(r.buf, t_lo, t_hi) >= 0 { break }
+        let topic = r.buf.view(t_lo, t_hi).to_string()
+        let sch = match sub_opt {
+          Some(ch) => ch
+          None => {
+            let ch : Channel[String] = Channel::new(4096)
+            if io.start(cg, fn() { writer_loop(io, c, ch) }) is Err(_) {
+              ch.close()
+              io.close(c)
+              return
+            }
+            sub_opt = Some(ch)
+            ch
+          }
+        }
+        subscribe(b, topic, sch)
+        if !(io.put(sch, "SUBOK " + topic + "\n") is Ok(true)) {
+          break
+        }
+      } else if wire::eq_str(r.buf, r.lo, s1, "PUB") {
+        // PUB <topic> <msg_id> <src_node> <ts_us> <payload>
+        if sub_opt is Some(_) { break }
+        let s2 = wire::find_sp(r.buf, s1 + 1, r.hi)
+        let s3 = if s2 > s1 + 1 { wire::find_sp(r.buf, s2 + 1, r.hi) } else { -1 }
+        if s2 <= s1 + 1 || s3 <= s2 + 1 { break }
+        let msg = build_prefixed(tmp, b'M', b'S', b'G', r.buf, s1 + 1, r.hi)
+        deliver_local(io, b, cache, r.buf, s1 + 1, s2, msg)
+        tmp.buf[0] = b'F'; tmp.buf[1] = b'W'; tmp.buf[2] = b'D'
+        let fwd = tmp.buf.view(0, tmp.len).to_string()
+        let _ = put_fast(io, b.peer0, fwd)
+        let _ = put_fast(io, b.peer1, fwd)
+        o.str("PUBOK ")
+        o.bytes(r.buf, s2 + 1, s3)
+        o.byte(b'\n')
+        if (!r.has_line() || o.len >= 4096) && !o.flush(io, c) {
+          io.close(c)
+          return
+        }
+      } else {
+        break
+      }
+    }
+    if sub_opt is Some(sch) {
+      sch.close()
+    } else {
+      let _ = o.flush(io, c)
+    }
+    io.close(c)
+  })
+}
+
+pub fn main(w : World) -> Int {
+  let args = world_args(w)
+  if args.length() < 8 {
+    io_eprintln(w, "usage: pubsub_mesh <node_id> <client_port> <mesh_port> <workers> <ready_file> <peer1_mesh> <peer2_mesh>")
+    return 2
+  }
+  let client_port = args[2].to_int().unwrap_or(0)
+  let mesh_port = args[3].to_int().unwrap_or(0)
+  let workers = args[4].to_int().unwrap_or(0)
+  let ready = args[5]
+  let peer1_port = args[6].to_int().unwrap_or(0)
+  let peer2_port = args[7].to_int().unwrap_or(0)
+  if client_port <= 0 || mesh_port <= 0 || workers <= 0 || peer1_port <= 0 || peer2_port <= 0 {
+    return 2
+  }
+  wire::run(w, "broker", workers, 0L, fn(io, g) {
+    let mesh_ln = io.listen("127.0.0.1", mesh_port)?
+    let client_ln = io.listen("127.0.0.1", client_port)?
+    let peer0 : Channel[String] = Channel::new(16384)
+    let peer1 : Channel[String] = Channel::new(16384)
+    let empty : ImmArray[Channel[String]] = ImmArray::from_array([])
+    let b = Broker::{
+      topics: Mutex::new(Map::new()),
+      sub_gen: AtomicInt::new(0),
+      empty: empty,
+      peer0: peer0,
+      peer1: peer1,
+      mesh_ln: mesh_ln,
+      client_ln: client_ln,
+    }
+    io.start(g, fn() {
+      io.group(fn(mg) {
+        while true {
+          match io.accept(mesh_ln) {
+            Ok(c) => {
+              if io.start(mg, fn() { mesh_conn(io, c, b) }) is Err(_) {
+                io.close(c)
+                break
+              }
+            }
+            Err(aio::IoError::Closed) => break
+            Err(_) => break
+          }
+        }
+        io.cancel_group(mg)
+      })
+    })?
+    let p0_conn = dial_retry(io, peer1_port)?
+    let p1_conn = dial_retry(io, peer2_port)?
+    io.start(g, fn() { writer_loop(io, p0_conn, peer0) })?
+    io.start(g, fn() { writer_loop(io, p1_conn, peer1) })?
+    if ready.length() > 0 && fs_write(w, ready, "READY\n") is Err(_) {
+      return Err(aio::IoError::Invalid)
+    }
+    while true {
+      match io.accept(client_ln) {
+        Ok(c) => {
+          io.start(g, fn() { client_conn(io, c, b) })?
+        }
+        Err(aio::IoError::Closed) => break
+        Err(e) => return Err(e)
+      }
+    }
+    Ok(())
+  })
+}

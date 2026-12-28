@@ -8,7 +8,7 @@ PIONC="${PIONC:?Set PIONC=/path/to/pionc}"
 export PION_RT_LIB="${PION_RT_LIB:?Set PION_RT_LIB=/path/to/libpionrt.a}"
 export PION_QBE="${PION_QBE:?Set PION_QBE=/path/to/qbe}"
 
-for pkg in kv_cluster gateway_mesh; do
+for pkg in kv_cluster pubsub_mesh raft_log gateway_mesh; do
   t0=$(python3 -c 'import time; print(int(time.time()*1000))')
   "$PIONC" build --release -o "$OUT/$pkg" "$HERE/$pkg"
   t1=$(python3 -c 'import time; print(int(time.time()*1000))')
