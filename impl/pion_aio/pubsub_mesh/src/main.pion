@@ -270,7 +270,7 @@ fn client_conn(io : aio::Io, c : aio::Conn, b : Broker) -> Unit {
         o.str("PUBOK ")
         o.bytes(r.buf, s2 + 1, s3)
         o.byte(b'\n')
-        if (!r.has_line() || o.len >= 4096) && !o.flush(io, c) {
+        if !o.flush(io, c) {
           break
         }
       } else {

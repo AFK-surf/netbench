@@ -74,11 +74,6 @@ fn apply_up_to(fs : FollowerState, target : Int64) -> Unit {
   }
 }
 
-fn flush_if_tail(io : aio::Io, c : aio::Conn, r : wire::Reader, o : wire::Out) -> Bool {
-  if !r.has_line() && o.len > 0 { return o.flush(io, c) }
-  true
-}
-
 fn run_follower(io : aio::Io, l : aio::Listener, c : aio::Conn, crc_tab : ImmArray[Int64], fstate : Mutex[FollowerState]) -> Unit {
   let r = wire::reader(io, c, capacity=65536)
   let o = wire::out(8192)
@@ -90,13 +85,10 @@ fn run_follower(io : aio::Io, l : aio::Listener, c : aio::Conn, crc_tab : ImmArr
       let s3 = if s2 > s1 + 1 { wire::find_sp(r.buf, s2 + 1, r.hi) } else { -1 }
       let s4 = if s3 > s2 + 1 { wire::find_sp(r.buf, s3 + 1, r.hi) } else { -1 }
       let s5 = if s4 > s3 + 1 { wire::find_sp(r.buf, s4 + 1, r.hi) } else { -1 }
-      if s2 <= s1 + 1 || s5 <= s4 + 1 {
-        if !flush_if_tail(io, c, r, o) { io.close(c); return }
-        continue
-      }
-      let idx = match wire::parse_i64(r.buf, s2 + 1, s3) { Some(v) => v; None => { if !flush_if_tail(io, c, r, o) { io.close(c); return }; continue } }
-      let prev_idx = match wire::parse_i64(r.buf, s3 + 1, s4) { Some(v) => v; None => { if !flush_if_tail(io, c, r, o) { io.close(c); return }; continue } }
-      let commit_idx = match wire::parse_i64(r.buf, s4 + 1, s5) { Some(v) => v; None => { if !flush_if_tail(io, c, r, o) { io.close(c); return }; continue } }
+      if s2 <= s1 + 1 || s5 <= s4 + 1 { continue }
+      let idx = match wire::parse_i64(r.buf, s2 + 1, s3) { Some(v) => v; None => continue }
+      let prev_idx = match wire::parse_i64(r.buf, s3 + 1, s4) { Some(v) => v; None => continue }
+      let commit_idx = match wire::parse_i64(r.buf, s4 + 1, s5) { Some(v) => v; None => continue }
       let op_lo = s5 + 1
       let (accepted, reply_idx, crc) = fstate.with_lock(fn(fs) {
         if prev_idx != fs.last_idx || idx != prev_idx + 1L {
@@ -113,13 +105,10 @@ fn run_follower(io : aio::Io, l : aio::Listener, c : aio::Conn, crc_tab : ImmArr
       } else {
         o.str("ACK "); o.bytes(r.buf, s1 + 1, s2); o.byte(b' '); o.int(reply_idx); o.byte(b' '); o.hex(crc, 8); o.byte(b'\n')
       }
-      if (!r.has_line() || o.len >= 4096) && !o.flush(io, c) { io.close(c); return }
+      if !o.flush(io, c) { io.close(c); return }
     } else if s1 > r.lo && wire::eq_str(r.buf, r.lo, s1, "SYNC") {
-      if wire::find_sp(r.buf, s1 + 1, r.hi) >= 0 {
-        if !flush_if_tail(io, c, r, o) { io.close(c); return }
-        continue
-      }
-      let commit_idx = match wire::parse_i64(r.buf, s1 + 1, r.hi) { Some(v) => v; None => { if !flush_if_tail(io, c, r, o) { io.close(c); return }; continue } }
+      if wire::find_sp(r.buf, s1 + 1, r.hi) >= 0 { continue }
+      let commit_idx = match wire::parse_i64(r.buf, s1 + 1, r.hi) { Some(v) => v; None => continue }
       let (li, ai, sh) = fstate.with_lock(fn(fs) {
         apply_up_to(fs, commit_idx.min(fs.last_idx))
         (fs.last_idx, fs.applied_idx, fs.state_hash)
@@ -128,11 +117,9 @@ fn run_follower(io : aio::Io, l : aio::Listener, c : aio::Conn, crc_tab : ImmArr
       if !o.flush(io, c) { io.close(c); return }
     } else if wire::eq_str(r.buf, r.lo, r.hi, "QUIT") {
       o.str("BYE\n"); let _ = o.flush(io, c); io.close_listener(l); io.close(c); return
-    } else if !flush_if_tail(io, c, r, o) {
-      io.close(c); return
     }
   }
-  let _ = o.flush(io, c); io.close(c)
+  io.close(c)
 }
 
 struct LeaderCore {
@@ -267,7 +254,6 @@ fn on_ack(ld : Leader, fid : Int, idx : Int64, wakes : Array[WakeItem]) -> Unit 
 fn follower_reader(io : aio::Io, ld : Leader, fid : Int, conn : aio::Conn) -> Unit {
   let r = wire::reader(io, conn, capacity=65536)
   let wakes : Array[WakeItem] = Array::with_capacity(64)
-  let mut max_ack = 0L
   while r.line_range() {
     let s1 = wire::find_sp(r.buf, r.lo, r.hi)
     if s1 > r.lo && wire::eq_str(r.buf, r.lo, s1, "ACK") {
@@ -275,34 +261,31 @@ fn follower_reader(io : aio::Io, ld : Leader, fid : Int, conn : aio::Conn) -> Un
       let s3 = if s2 > s1 + 1 { wire::find_sp(r.buf, s2 + 1, r.hi) } else { -1 }
       if s2 > s1 + 1 {
         let idx_hi = if s3 > s2 + 1 { s3 } else { r.hi }
-        if wire::parse_i64(r.buf, s2 + 1, idx_hi) is Some(idx) && idx > max_ack { max_ack = idx }
-      }
-      if !r.has_line() && max_ack > 0L { on_ack(ld, fid, max_ack, wakes); max_ack = 0L }
-    } else {
-      if max_ack > 0L { on_ack(ld, fid, max_ack, wakes); max_ack = 0L }
-      if s1 > r.lo && wire::eq_str(r.buf, r.lo, s1, "STATE") {
-        match pop_ctrl(ld, fid) {
-          Some(w) => {
-            if w.expect_bye { w.ch.close(); break }
-            let _ = w.ch.try_send(r.buf.view(r.lo, r.hi).to_string())
-          }
-          None => break
+        if wire::parse_i64(r.buf, s2 + 1, idx_hi) is Some(idx) {
+          on_ack(ld, fid, idx, wakes)
         }
-      } else if wire::eq_str(r.buf, r.lo, r.hi, "BYE") {
-        match pop_ctrl(ld, fid) {
-          Some(w) => {
-            if !w.expect_bye { w.ch.close(); break }
-            let _ = w.ch.try_send("BYE")
-            break
-          }
-          None => break
-        }
-      } else if s1 > r.lo && wire::eq_str(r.buf, r.lo, s1, "NACK") {
-        break
       }
+    } else if s1 > r.lo && wire::eq_str(r.buf, r.lo, s1, "STATE") {
+      match pop_ctrl(ld, fid) {
+        Some(w) => {
+          if w.expect_bye { w.ch.close(); break }
+          let _ = w.ch.try_send(r.buf.view(r.lo, r.hi).to_string())
+        }
+        None => break
+      }
+    } else if wire::eq_str(r.buf, r.lo, r.hi, "BYE") {
+      match pop_ctrl(ld, fid) {
+        Some(w) => {
+          if !w.expect_bye { w.ch.close(); break }
+          let _ = w.ch.try_send("BYE")
+          break
+        }
+        None => break
+      }
+    } else if s1 > r.lo && wire::eq_str(r.buf, r.lo, s1, "NACK") {
+      break
     }
   }
-  if max_ack > 0L { on_ack(ld, fid, max_ack, wakes) }
   mark_follower_dead(ld, fid)
   io.close(conn)
 }

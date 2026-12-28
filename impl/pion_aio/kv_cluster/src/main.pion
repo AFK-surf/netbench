@@ -64,9 +64,8 @@ fn shard(io : aio::Io, l : aio::Listener, c : aio::Conn, kv : Store) -> Unit {
       o.str("B "); o.bytes(r.buf, id_lo, id_hi); o.byte(b'\n')
       let _ = o.flush(io, c); io.close_listener(l); return
     } else { break }
-    if (!r.has_line() || o.len >= 4096) && !o.flush(io, c) { return }
+    if !o.flush(io, c) { return }
   }
-  let _ = o.flush(io, c)
 }
 
 fn all_digests(io : aio::Io, pools : ImmArray[wire::Pool], ca : wire::Call, tx : wire::Out, rx : wire::Out) -> Option[String] {

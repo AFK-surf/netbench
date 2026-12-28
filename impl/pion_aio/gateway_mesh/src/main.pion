@@ -36,9 +36,8 @@ fn auth(io : aio::Io, l : aio::Listener, c : aio::Conn, users : Counts) -> Unit 
     for i in (s3 + 1)..<r.hi { sig = ((sig ^ r.buf[i].to_int().to_int64()) * 16777619L) & 0xffffffffL }
     sig = wire::fnv32_update_str(sig, ":secret")
     o.str("AOK "); o.bytes(r.buf, s1 + 1, s2); o.byte(b' '); o.int(count); o.byte(b' '); o.hex(sig, 8); o.byte(b'\n')
-    if (!r.has_line() || o.len >= 4096) && !o.flush(io, c) { return }
+    if !o.flush(io, c) { return }
   }
-  let _ = o.flush(io, c)
 }
 
 // Identical hot loop for both compute-pool and in-scheduler paths.
@@ -106,60 +105,35 @@ fn write_wok(o : wire::Out, item : WorkDone) -> Unit {
 
 fn backend_pool_writer(io : aio::Io, l : aio::Listener, c : aio::Conn, done_ch : Channel[WorkDone]) -> Unit {
   let o = wire::out(4096)
-  let batch : Array[WorkDone] = Array::with_capacity(64)
   let mut completed = 0L
   let mut expected = -1L
   while true {
-    let first = match io.take(done_ch) {
+    let item = match io.take(done_ch) {
       Ok(Some(v)) => v
       _ => break
     }
-    let mut saw_bye = false
-    let mut bye_id = ""
-    if first.kind == 0 {
-      write_wok(o, first)
+    if item.kind == 0 {
+      write_wok(o, item)
       completed = completed + 1L
-    } else if first.kind == 1 {
-      saw_bye = true
-      bye_id = first.id_raw
-    } else {
-      expected = first.digest
-    }
-    if !saw_bye {
-      batch.clear()
-      let _ = done_ch.try_drain(batch, 63)
-      for i in 0..<batch.length() {
-        let item = batch[i]
-        if item.kind == 0 {
-          write_wok(o, item)
-          completed = completed + 1L
-        } else if item.kind == 1 {
-          saw_bye = true
-          bye_id = item.id_raw
-          break
-        } else {
-          expected = item.digest
-        }
+      if !o.flush(io, c) {
+        io.close(c)
+        done_ch.close()
+        return
       }
-    }
-    if saw_bye {
-      o.str("BYE "); o.str(bye_id); o.byte(b'\n')
+    } else if item.kind == 1 {
+      o.str("BYE "); o.str(item.id_raw); o.byte(b'\n')
       let _ = o.flush(io, c)
       io.close_listener(l)
       done_ch.close()
       return
-    }
-    if o.len > 0 && !o.flush(io, c) {
-      io.close(c)
-      done_ch.close()
-      return
+    } else {
+      expected = item.digest
     }
     if expected >= 0L && completed >= expected {
       done_ch.close()
       return
     }
   }
-  let _ = o.flush(io, c)
   done_ch.close()
 }
 
