@@ -5,7 +5,7 @@ Realistic multi-node distributed network benchmarks comparing **Elixir-on-BEAM (
 - **Design & Wire Protocols**: [`docs/DESIGN.md`](docs/DESIGN.md)
 - **Full Benchmark Report & Analysis**: [`docs/REPORT.md`](docs/REPORT.md)
 - [Linux Pion Fibers and io_uring (`pion_aio`)](docs/PION_AIO.md) covers all 4 scenarios (`kv_cluster`, `pubsub_mesh`, `raft_log`, `gateway_mesh` 4a/4b) and is wired into `run_one.py`, `run_all.sh`, and `gen_daily_charts.py` as the 7th runtime in the daily suite (with Day-1 6→7 chart transition support).
-- [CLBG in the daily run](clbg/README.md): the ten Computer Language Benchmarks Game programs on the same six runtimes, part of the daily suite since 2026-12-27.
+- [CLBG in the daily run](clbg/README.md): the ten Computer Language Benchmarks Game programs on the six non-aio runtimes (BEAM, beamc, Go, Pion, Node, Bun), part of the daily suite since 2026-12-27.
 - **Raw Data (48 interleaved runs + HoL stress test + build logs)**: [`docs/raw/`](docs/raw/)
 
 ## Benchmark Scenarios (All Multi-Process TCP Clusters)
@@ -44,10 +44,10 @@ export ERL_BIN=/path/to/otp-29/bin/erl
 export NODE_BIN=/path/to/node
 export BUN_BIN=/path/to/bun
 
-# Quick smoke run (all 6 runtimes x 4 scenarios):
+# Quick smoke run (all 7 runtimes x 4 scenarios = 28 runs):
 bash scripts/run_all.sh --quick
 
-# Full 3-round interleaved benchmark (72 normal runs + HoL, 4 workers/node):
+# Full 3-round interleaved benchmark (84 normal runs, 4 workers/node; HoL runs separately):
 bash scripts/run_all.sh 3 4
 
 # Regenerate PNG charts (requires chromium):

@@ -207,7 +207,7 @@ def validate_datasets(cur_a, cur_b, hol_a, hol_b, prev_a, prev_b, phol_a, phol_b
             _require_pos(hds, rt, "fast_p99_us", f"{reg_name} gateway_mesh_hol/{rt}")
             round_counts.append(int(hds[rt]["round_n"]))
 
-    # Validate previous run: all 6 core runtimes + anchors (go, beam) finite and > 0 in all 10 cells.
+    # Validate previous run: all 4 core delta runtimes (beam, beamc, go, pion) finite and > 0 in all 10 cells.
     prev_core_rts = [r for r in ALL_DELTA_RTS if r != "pion_aio"]
     for reg_name, ds in (("prev_norm", prev_a), ("prev_over", prev_b)):
         for sc, tk, pk, *_ in OVERVIEW_SCENARIOS:
@@ -239,9 +239,7 @@ def validate_datasets(cur_a, cur_b, hol_a, hol_b, prev_a, prev_b, phol_a, phol_b
             f"partial prev pion_aio coverage ({len(prev_pa_present)}/10 present); missing: {', '.join(prev_pa_missing)}"
         )
     pa_has_prev = len(prev_pa_present) == 10
-    if cur_has_pa and pa_has_prev:
-        delta_rts = list(ALL_DELTA_RTS)
-    elif cur_has_pa:
+    if cur_has_pa:
         delta_rts = list(ALL_DELTA_RTS)
     else:
         delta_rts = [r for r in ALL_DELTA_RTS if r != "pion_aio"]
@@ -454,10 +452,10 @@ def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total
     font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", system-ui, sans-serif;
     background: #F8FAFC; color: #0F172A; padding: 18px 24px; width: 1480px; height: {canvas_h}px;
   }}
-  .hdr {{ display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 11px; border-bottom: 2px solid #E2E8F0; padding-bottom: 8px; }}
+  .hdr {{ display: flex; justify-content: space-between; align-items: flex-end; gap: 14px; margin-bottom: 11px; border-bottom: 2px solid #E2E8F0; padding-bottom: 8px; }}
   h1 {{ font-size: 19.2px; font-weight: 800; }}
-  .subtitle {{ font-size: 11.4px; color: #475569; margin-top: 3px; }}
-  .hdr-r {{ display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }}
+  .subtitle {{ font-size: 10.2px; color: #475569; margin-top: 3px; white-space: nowrap; }}
+  .hdr-r {{ display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex-shrink: 0; }}
   .pill {{ background: {badge_bg}; border: 1px solid {badge_bd}; color: {badge_fg}; font-size: 10.8px; font-weight: 700; padding: 4px 10px; border-radius: 7px; white-space: nowrap; }}
   .legend {{ display: flex; gap: 11px; font-size: 11.2px; color: #334155; flex-wrap: nowrap; }}
   .lg-item {{ display: flex; align-items: center; gap: 4px; white-space: nowrap; }}
@@ -675,7 +673,7 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
     quiet_note = f"{args.host} {host_info['quiet_n']}/{host_info['total_n']} 轮静载（{host_info['bmin']}–{host_info['bmax']}% busy）"
     aio_sub = ""
     if has_pa and not pa_has_prev:
-        aio_sub = f" · aio {args.aio_sha}（首日基线）" if args.aio_sha else " · aio 首日基线"
+        aio_sub = f" · aio {args.aio_sha}（首日）" if args.aio_sha else " · aio 首日"
     elif has_pa and pa_has_prev and args.aio_sha:
         aio_sub = f" · aio {args.prev_aio_sha} → {args.aio_sha}" if args.prev_aio_sha else f" · aio {args.aio_sha}"
     pa_footer = ""
@@ -701,10 +699,10 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
     font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", system-ui, sans-serif;
     background: #F8FAFC; color: #0F172A; padding: 18px 24px; width: 1480px; height: {delta_h}px;
   }}
-  .hdr {{ display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 11px; border-bottom: 2px solid #E2E8F0; padding-bottom: 8px; }}
+  .hdr {{ display: flex; justify-content: space-between; align-items: flex-end; gap: 14px; margin-bottom: 11px; border-bottom: 2px solid #E2E8F0; padding-bottom: 8px; }}
   h1 {{ font-size: 18.8px; font-weight: 800; }}
-  .subtitle {{ font-size: 11.4px; color: #475569; margin-top: 3px; }}
-  .pill {{ background: {pill_bg}; border: 1px solid {pill_bd}; color: {pill_fg}; font-size: 11.0px; font-weight: 700; padding: 6px 12px; border-radius: 8px; white-space: nowrap; }}
+  .subtitle {{ font-size: 10.0px; color: #475569; margin-top: 3px; white-space: nowrap; }}
+  .pill {{ background: {pill_bg}; border: 1px solid {pill_bd}; color: {pill_fg}; font-size: 11.0px; font-weight: 700; padding: 6px 12px; border-radius: 8px; white-space: nowrap; flex-shrink: 0; }}
   .grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }}
   .card {{ background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; padding: 11px 14px; box-shadow: 0 1px 3px rgba(15,23,42,0.04); overflow: hidden; }}
   .span2 {{ grid-column: 1 / -1; border: 1.5px solid #FDBA74; }}

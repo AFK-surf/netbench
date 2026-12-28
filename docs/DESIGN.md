@@ -1,6 +1,6 @@
 # Distributed Network Benchmark Suite — Design & Methodology
 
-This benchmark suite (`AFK-surf/netbench`) evaluates four distinct systems/runtimes on **realistic multi-node distributed network workloads** over real TCP sockets (`127.0.0.1`, `TCP_NODELAY`):
+This benchmark suite (`AFK-surf/netbench`) evaluates seven distinct systems/runtimes in the daily suite (the four core systems below plus **Pion+aio** [Linux Fibers + `io_uring`, see [`PION_AIO.md`](PION_AIO.md)], **Node.js v24**, and **Bun 1.4**) on **realistic multi-node distributed network workloads** over real TCP sockets (`127.0.0.1`, `TCP_NODELAY`):
 
 1. **Elixir-on-BEAM**: Elixir 1.18.3 running on Erlang/OTP 29.1.2 (`erts-17.1.1`, BeamAsm JIT).
 2. **Elixir-on-beamc-AOT**: The **exact same Elixir source code and compiled `.beam` modules**, ahead-of-time compiled to standalone ELF64 native executables via `AFK-surf/beamc` (`--emit exe --tree-shake`, zero runtime interpreter/JIT, soft real-time `beamrt`).

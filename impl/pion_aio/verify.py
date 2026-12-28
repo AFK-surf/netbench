@@ -1436,7 +1436,24 @@ def verify_daily_charts_validation():
     print("gen_daily_charts.py validation rules & E2E JSONL checks OK")
 
 
+def verify_no_reply_coalescing():
+    """Static guard preventing accidental reintroduction of V9-disallowed reply/ACK coalescing."""
+    forbidden = ("(!r.has_line(", "flush_if_tail", "max_ack", "done_ch.try_drain")
+    pkgs = ("kv_cluster", "gateway_mesh", "raft_log", "pubsub_mesh")
+    hits = []
+    for pkg in pkgs:
+        src_path = ROOT / "impl/pion_aio" / pkg / "src/main.pion"
+        text = src_path.read_text(encoding="utf-8")
+        for pat in forbidden:
+            if pat in text:
+                hits.append(f"{pkg}: {pat}")
+    if hits:
+        raise AssertionError(f"disallowed reply/ACK coalescing patterns found: {', '.join(hits)}")
+    print("pion_aio static V9 fairness guard OK (4 packages clean)")
+
+
 if __name__ == "__main__":
+    verify_no_reply_coalescing()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--runtimes", default="go,pion,beamc,pion_aio",
                     help="Comma-separated runtimes for KV/pubsub/raft/gateway matrix (default: go,pion,beamc,pion_aio)")
