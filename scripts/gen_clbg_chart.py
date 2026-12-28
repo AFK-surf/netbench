@@ -4,7 +4,9 @@ import argparse, json, math, statistics as st
 from collections import defaultdict
 from pathlib import Path
 
-from gen_daily_charts import RT_COLOR, RT_SHORT, RUNTIMES, render
+from gen_daily_charts import ALL_RUNTIMES, RT_COLOR, RT_SHORT, render
+
+RUNTIMES = [r for r in ALL_RUNTIMES if r != "pion_aio"]  # CLBG has six
 
 
 def load(path):
