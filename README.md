@@ -1,10 +1,10 @@
 # netbench — Distributed Network Benchmark Suite
 
-Realistic multi-node distributed network benchmarks comparing **Elixir-on-BEAM (OTP 29)**, **Elixir-on-beamc-AOT**, **Go (1.24)**, **Pion (Native QBE + epoll)**, **Node.js (v24)**, and **Bun (1.4)** over real TCP clusters driven by neutral C (`-O2`, `epoll`/`pthread`) load generators.
+Realistic multi-node distributed network benchmarks comparing **Elixir-on-BEAM (OTP 29)**, **Elixir-on-beamc-AOT**, **Go (1.24)**, **Pion (Native QBE + epoll)**, **Pion+aio (Linux Fibers + io_uring)**, **Node.js (v24)**, and **Bun (1.4)** over real TCP clusters driven by neutral C (`-O2`, `epoll`/`pthread`) load generators.
 
 - **Design & Wire Protocols**: [`docs/DESIGN.md`](docs/DESIGN.md)
 - **Full Benchmark Report & Analysis**: [`docs/REPORT.md`](docs/REPORT.md)
-- [Linux Pion Fibers and io_uring comparison](docs/PION_AIO.md) covers KV and gateway 4a/4b, including cooperative checks. It runs separately from the six-runtime daily suite.
+- [Linux Pion Fibers and io_uring (`pion_aio`)](docs/PION_AIO.md) covers all 4 scenarios (`kv_cluster`, `pubsub_mesh`, `raft_log`, `gateway_mesh` 4a/4b) and is wired into `run_one.py`, `run_all.sh`, and `gen_daily_charts.py` as the 7th runtime in the daily suite (with Day-1 6→7 chart transition support).
 - [CLBG in the daily run](clbg/README.md): the ten Computer Language Benchmarks Game programs on the same six runtimes, part of the daily suite since 2026-12-27.
 - **Raw Data (48 interleaved runs + HoL stress test + build logs)**: [`docs/raw/`](docs/raw/)
 

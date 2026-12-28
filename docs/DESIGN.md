@@ -44,7 +44,7 @@ This benchmark suite (`AFK-surf/netbench`) evaluates four distinct systems/runti
 - **Topology**: `1 Leader` + `2 Followers` (3 OS processes, persistent TCP replication channels).
 - **Workload**: `64` concurrent persistent TCP clients propose `50,000` state-machine commands (after `5,000` warmup, 64-byte payload).
   - Leader serializes monotonic `index`, computes IEEE CRC32(`"<index>:<op>"`), appends to WAL, and pipelines `AE 1 <index> <prev> <commit> <op>` concurrently to both Followers.
-  - Followers validate `prev_index == last_index`, compute IEEE CRC32, append to WAL, apply committed entries (`fnv1a_64_56`), and reply `ACK`.
+  - Followers validate `prev_index == last_index`, compute IEEE CRC32, append to WAL, apply committed entries (32-bit FNV-1a formatted as 14-digit zero-padded lowercase hex; matches Go/Pion/Pion+aio), and reply `ACK`.
   - Leader commits as soon as majority (`2/3`, i.e. Leader + faster Follower) acknowledges, advances `commit_index`, applies in strict index order, and returns `COMMIT <rid> <index> <crc32>`.
 - **Verification**: All `50,000` measured commits form a contiguous arithmetic progression (`max - min + 1 == 50000`, exact index sum), every CRC32 matches C IEEE CRC32, and `STAT` confirms all 3 nodes hold identical `commit_index` and `state_hash`.
 
