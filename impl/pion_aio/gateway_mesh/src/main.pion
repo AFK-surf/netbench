@@ -41,13 +41,25 @@ fn auth(io : aio::Io, l : aio::Listener, c : aio::Conn, users : Counts) -> Unit 
   let _ = o.flush(io, c)
 }
 
-// Identical hot loop for all three cases. With check_every=0 it runs as
-// one chunk. A short job never reaches a check at either tested interval.
-fn compute_work(io : aio::Io, seed : Int64, iters : Int64, check_every : Int64) -> Option[Int64] {
+// Identical hot loop for both compute-pool and in-scheduler paths.
+fn compute_work_plain(seed : Int64, iters : Int64) -> Int64 {
   let mut h = (seed ^ 0x9E3779B9L) & 0xFFFFFFFFL
   let mut i = 0L
   while i < iters {
-    let end = if check_every > 0L { i + check_every.min(iters - i) } else { iters }
+    let t = (h * 1664525L + 1013904223L) & 0xFFFFFFFFL
+    h = (t ^ ((h >> 13L) & 0x7FFFFL) ^ (i & 0xFFFFFFFFL)) & 0xFFFFFFFFL
+    i = i + 1L
+  }
+  h
+}
+
+// In-scheduler variant with optional cooperative io.check() yields.
+fn compute_work(io : aio::Io, seed : Int64, iters : Int64, check_every : Int64) -> Option[Int64] {
+  if check_every <= 0L { return Some(compute_work_plain(seed, iters)) }
+  let mut h = (seed ^ 0x9E3779B9L) & 0xFFFFFFFFL
+  let mut i = 0L
+  while i < iters {
+    let end = i + check_every.min(iters - i)
     while i < end {
       let t = (h * 1664525L + 1013904223L) & 0xFFFFFFFFL
       h = (t ^ ((h >> 13L) & 0x7FFFFL) ^ (i & 0xFFFFFFFFL)) & 0xFFFFFFFFL
@@ -58,7 +70,188 @@ fn compute_work(io : aio::Io, seed : Int64, iters : Int64, check_every : Int64) 
   Some(h)
 }
 
-// One task per WORK, so another request on the same TCP stream may finish first.
+// kind: 0 = WOK reply, 1 = BYE (QUIT), 2 = END (expected WOK count in digest).
+val struct WorkDone {
+  kind : Int
+  id_raw : String
+  digest : Int64
+}
+
+val struct WorkJob {
+  seed : Int64
+  iters : Int64
+  id_raw : String
+  done_ch : Channel[WorkDone]
+}
+
+fn backend_compute_worker(work_ch : Channel[WorkJob]) -> Unit {
+  while true {
+    match work_ch.recv() {
+      Some(job) => {
+        let d = compute_work_plain(job.seed, job.iters)
+        // Closed channel returns false immediately without blocking or panicking.
+        // Note: a single stalled client that fills its 4,096-slot done_ch can backpressure
+        // and block the shared compute workers; this pool is a same-budget benchmark counterpart,
+        // not a production server guaranteeing isolation under arbitrary slow-client backpressure.
+        let _ = job.done_ch.send(WorkDone::{ kind: 0, id_raw: job.id_raw, digest: d })
+      }
+      None => break
+    }
+  }
+}
+
+fn write_wok(o : wire::Out, item : WorkDone) -> Unit {
+  o.str("WOK "); o.str(item.id_raw); o.byte(b' '); o.int(item.digest); o.byte(b'\n')
+}
+
+fn backend_pool_writer(io : aio::Io, l : aio::Listener, c : aio::Conn, done_ch : Channel[WorkDone]) -> Unit {
+  let o = wire::out(4096)
+  let batch : Array[WorkDone] = Array::with_capacity(64)
+  let mut completed = 0L
+  let mut expected = -1L
+  while true {
+    let first = match io.take(done_ch) {
+      Ok(Some(v)) => v
+      _ => break
+    }
+    let mut saw_bye = false
+    let mut bye_id = ""
+    if first.kind == 0 {
+      write_wok(o, first)
+      completed = completed + 1L
+    } else if first.kind == 1 {
+      saw_bye = true
+      bye_id = first.id_raw
+    } else {
+      expected = first.digest
+    }
+    if !saw_bye {
+      batch.clear()
+      let _ = done_ch.try_drain(batch, 63)
+      for i in 0..<batch.length() {
+        let item = batch[i]
+        if item.kind == 0 {
+          write_wok(o, item)
+          completed = completed + 1L
+        } else if item.kind == 1 {
+          saw_bye = true
+          bye_id = item.id_raw
+          break
+        } else {
+          expected = item.digest
+        }
+      }
+    }
+    if saw_bye {
+      o.str("BYE "); o.str(bye_id); o.byte(b'\n')
+      let _ = o.flush(io, c)
+      io.close_listener(l)
+      done_ch.close()
+      return
+    }
+    if o.len > 0 && !o.flush(io, c) {
+      io.close(c)
+      done_ch.close()
+      return
+    }
+    if expected >= 0L && completed >= expected {
+      done_ch.close()
+      return
+    }
+  }
+  let _ = o.flush(io, c)
+  done_ch.close()
+}
+
+fn backend_pool_conn(io : aio::Io, l : aio::Listener, c : aio::Conn, work_ch : Channel[WorkJob]) -> Unit {
+  let done_ch : Channel[WorkDone] = Channel::new(4096)
+  let _ : Result[Unit, aio::IoError] = io.group(fn(cg) {
+    if io.start(cg, fn() { backend_pool_writer(io, l, c, done_ch) }) is Err(_) {
+      done_ch.close()
+      return Ok(())
+    }
+    let r = wire::reader(io, c)
+    let mut submitted = 0L
+    while r.line_range() {
+      let s1 = wire::find_sp(r.buf, r.lo, r.hi)
+      if s1 <= r.lo { break }
+      if wire::eq_str(r.buf, r.lo, s1, "QUIT") {
+        // Matches hand-written pion and the benchmark harness contract: QUIT is sent after prior
+        // in-flight responses have been received (does not drain in-flight WORK before BYE).
+        if wire::find_sp(r.buf, s1 + 1, r.hi) >= 0 { break }
+        let qid = r.buf.view(s1 + 1, r.hi).to_string()
+        if io.put(done_ch, WorkDone::{ kind: 1, id_raw: qid, digest: 0L }) is Ok(true) {
+          return Ok(())
+        }
+        io.close_listener(l)
+        done_ch.close()
+        return Ok(())
+      }
+      if !wire::eq_str(r.buf, r.lo, s1, "WORK") { break }
+      let s2 = wire::find_sp(r.buf, s1 + 1, r.hi)
+      let s3 = if s2 > s1 + 1 { wire::find_sp(r.buf, s2 + 1, r.hi) } else { -1 }
+      let s4 = if s3 > s2 + 1 { wire::find_sp(r.buf, s3 + 1, r.hi) } else { -1 }
+      if s4 <= s3 + 1 || wire::find_sp(r.buf, s4 + 1, r.hi) >= 0 { break }
+      if wire::parse_i64(r.buf, s1 + 1, s2) is None { break }
+      let id_raw = r.buf.view(s1 + 1, s2).to_string()
+      let seed = match wire::parse_i64(r.buf, s3 + 1, s4) { Some(v) => v; None => break }
+      let iters = match wire::parse_i64(r.buf, s4 + 1, r.hi) { Some(v) => v; None => break }
+      // Blindly enqueue every WORK request (regardless of kind/iters) onto the shared pool.
+      if !(io.put(work_ch, WorkJob::{ seed: seed, iters: iters, id_raw: id_raw, done_ch: done_ch }) is Ok(true)) {
+        done_ch.close()
+        return Ok(())
+      }
+      submitted = submitted + 1L
+    }
+    if submitted > 0L {
+      if !(io.put(done_ch, WorkDone::{ kind: 2, id_raw: "", digest: submitted }) is Ok(true)) {
+        done_ch.close()
+      }
+    } else {
+      done_ch.close()
+    }
+    Ok(())
+  })
+  io.close(c)
+}
+
+// Active business threads match hand-written pion: 1 aio::Fibers I/O thread + workers OS compute threads.
+// Startup snapshot reports 6 vs 5 total OS threads (workers=4) because aio creates one process-level
+// detached stall_watch monitor/reaper thread (pion-native 9728de52: pion_aio_fiber.h:2486-2493,1712-1727).
+fn run_backend_pool(w : World, port : Int, workers : Int, ready : String) -> Int {
+  let work_ch : Channel[WorkJob] = Channel::new(4096)
+  let rc = AtomicInt::new(0)
+  scope(w, fn(s) {
+    for _ in 0..<workers { spawn(s, fn() { backend_compute_worker(work_ch) }) }
+    let io = match aio::Io::open(w, backend=aio::Backend::Fibers, cores=1) {
+      Ok(x) => x
+      Err(e) => { io_eprintln(w, "backend open: " + e.message()); work_ch.close(); rc.store(1); return }
+    }
+    let info = io.info()
+    if info.backend != aio::Backend::Fibers {
+      io_eprintln(w, "expected fibers: " + info.reason)
+      let _ = io.shutdown()
+      work_ch.close()
+      rc.store(1)
+      return
+    }
+    io_eprintln(w, "role=backend backend=fibers io_cores=1 compute_workers=\{workers} check_every=0 mode=pool reason=\{info.reason}")
+    let r : Result[Unit, aio::IoError] = io.group(fn(g) {
+      let res = wire::serve(w, io, g, port, ready, fn(group, l, c, _id) {
+        io.start(group, fn() { backend_pool_conn(io, l, c, work_ch) })
+      })
+      io.cancel_group(g)
+      res
+    })
+    let end = io.shutdown()
+    work_ch.close()
+    if r is Err(e) { io_eprintln(w, "backend: " + e.message()); rc.store(1) }
+    if end is Err(e) { io_eprintln(w, "backend shutdown: " + e.message()); rc.store(1) }
+  })
+  rc.load()
+}
+
+// In-scheduler mode: one task per WORK, kept for check_every and PION_AIO_IN_SCHED=1 comparisons.
 fn backend(io : aio::Io, l : aio::Listener, c : aio::Conn, check_every : Int64) -> Unit {
   let r = wire::reader(io, c)
   io.group(fn(g) {
@@ -168,6 +361,9 @@ pub fn main(w : World) -> Int {
   let workers = args[3].to_int().unwrap_or(0)
   let check_every = if role == "backend" && args.length() > 5 { args[5].to_int64().unwrap_or(-1L) } else { 0L }
   if port <= 0 || workers <= 0 || check_every < 0L { return 2 }
+  if role == "backend" && check_every == 0L && env_get(w, "PION_AIO_IN_SCHED").unwrap_or("") != "1" {
+    return run_backend_pool(w, port, workers, args[4])
+  }
   wire::run(w, role, workers, check_every, fn(io, g) {
     if role == "auth" {
       let users = counts()

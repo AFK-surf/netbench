@@ -1,0 +1,66 @@
+{
+  "created_utc": "2026-12-27T23:37:07.928363+00:00",
+  "kernel": "Linux-6.12.122+deb13-amd64-x86_64-with-glibc2.41",
+  "cpu_model": "AMD Ryzen 7 7745HX with Radeon Graphics",
+  "logical_cpus": 16,
+  "pionc_version": "pionc 0.2.1 (amd64_sysv, abi pionc-v0.52, self-hosted) git_rev=49b75114aec9155552b093c830811c117c3ef217 compiler_id=v1:ea81f7df0b122e7e23eb599bab646a16b6ae17d27dff4c4b6079690b4a52fe20:93e53e689eec65c4396f8a4eb31c41ecfb0eb93ab539bc435751db681facb98c qbe_src_id=f48af177fb2c42bde8400112d037528f88f174376f08c9937b6d56b682054964",
+  "go_version": "go version go1.24.4 linux/amd64",
+  "gcc_version": "gcc (Debian 14.2.0-19) 14.2.0",
+  "ld_version": "GNU ld (GNU Binutils for Debian) 2.44",
+  "meminfo_head": [
+    "MemTotal:       21903600 kB",
+    "MemFree:         4752832 kB",
+    "MemAvailable:   13794976 kB"
+  ],
+  "pion_native_sha": "9728de52fd70d43db4e7bd1c1f24643a792bcb82",
+  "netbench_head_sha": "7e31df13f882235d2f4f1ba086b6fe776c4c55d5",
+  "binary_sizes": {
+    "pion/kv_cluster": {
+      "built_bytes": 71248,
+      "stripped_bytes": 59616
+    },
+    "pion/gateway_mesh": {
+      "built_bytes": 94328,
+      "stripped_bytes": 78920
+    },
+    "pion_aio/kv_cluster": {
+      "built_bytes": 222576,
+      "stripped_bytes": 192384
+    },
+    "pion_aio/gateway_mesh": {
+      "built_bytes": 257744,
+      "stripped_bytes": 221952
+    },
+    "go/kv_cluster": {
+      "built_bytes": 3314452,
+      "stripped_bytes": 2183460
+    },
+    "go/gateway_mesh": {
+      "built_bytes": 3850691,
+      "stripped_bytes": 2543908
+    }
+  },
+  "binary_sha256": {
+    "pion/kv_cluster": "9e9611033ee1471cab10da76ceb3487651dc415b2b5a24ce8487bdf98f5e5c11",
+    "pion/gateway_mesh": "1071d20ddb702735ef9eb194455ff7e4e063020ca9c1bdb7bb038a3ea3d7a945",
+    "pion_aio/kv_cluster": "e94ed0d3a6bb9b69cc8f2d2e2ed751283439d661e08bdc450becce0cfd81b043",
+    "pion_aio/gateway_mesh": "a4be82c3d28a7b9bc7e999b21a836189e612519719ee2363d2e7cbde95f43a68",
+    "go/kv_cluster": "0bbbfe5380d1a852ce2f51767294ddfd945a46cac89c3b2bf4a9bb648506b02b",
+    "go/gateway_mesh": "db63b5ff7b71b4e87993ead193cfe1aa7b0891f205ab09956f808d87674432d9",
+    "harness/bench_kv": "0efdd01b81dd162f2b09fa03f343beb0daafb945db52c61f58ce007668e934c6",
+    "harness/bench_gateway": "1c8f58f6a2db4043ea7563ec184fc8cf8d422f4af922e0302c83709ff6c62fe0",
+    "harness/rss_wrap": "0883988d96db3c71559acca15769efc4678533cb06f86f68ad5eb67656f930c4"
+  },
+  "stripped_sha256": {
+    "pion/kv_cluster": "90a2b06f98eabac60037c86a48c355a56ad08a5c87f60f7ae4a5ef036660d5a6",
+    "pion/gateway_mesh": "9630b771b42db0302b4e1938be45fe04d1b65778adeab0d3fbd6a9f688d8b7d6",
+    "pion_aio/kv_cluster": "b5417364e8134b6e9008aa919e5e369c4fdc286ebab9ccad57f1a2ae19fb9480",
+    "pion_aio/gateway_mesh": "dd681c6365086816fc656e325337c2fa07debab3ae680cf278b52475d45b3340",
+    "go/kv_cluster": "4af9873b350228c51b5cb9558783a35e80efbf2e372edec74ca47b0e7da37ae3",
+    "go/gateway_mesh": "bb4b23466f78eeca43a93b52f2fefe6cb6143797c6b58511296f01316e0ab5de"
+  },
+  "pion_aio_elf_comment": "String dump of section '.comment':\n  [     0]  GCC: (Debian 14.2.0-19) 14.2.0\n  [    20]  Linker: Debian LLD 19.1.7",
+  "pool_thread_audit_note": "pion_aio pool backend runs 1 aio::Fibers I/O scheduler thread (cores=1) + workers OS compute threads for business work (equal to hand-written pion). Startup snapshot reports 6 vs 5 total OS threads because aio spawns one process-level detached stall_watch monitor/reaper thread (pion-native 9728de52: pion_aio_fiber.h:2486-2493,1653,1693,1712-1727, pion_aio.c:1841-1849; exits when g_watched, g_stacks.n, and rings_left() are all zero). 127.0.0.1 uses AI_NUMERICHOST | AI_NUMERICSERV and does not enter fiber_lookup.",
+  "bench_command": "python3 impl/pion_aio/bench_final.py docs/raw/pion_aio_pool/final_bench.jsonl --metadata docs/raw/pion_aio_pool/metadata.json --suite pool --rounds-16c 6 --rounds-4c 4 --max-wait-run 600 --max-busy 20 --gate-window 0.5 --after-window 0.2 --poll-sleep 1.0",
+  "gate_note": "Slots 1-10 collected with --max-busy 15 --gate-window 1.0 --poll-sleep 2.0; resumed slots 11-84 with --max-busy 20 --gate-window 0.5 --poll-sleep 1.0 --max-wait-run 600. Every row stores its exact gate_sample_s, cpu_busy_pct, cpu_during_pct, cpu_after_pct, load1, and load1_after."
+}

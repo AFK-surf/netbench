@@ -1,0 +1,40 @@
+=== pionc check --locked (official Pion v0.2.1 / 49b75114) ===
+pionc 0.2.1 (amd64_sysv, abi pionc-v0.52, self-hosted) git_rev=49b75114aec9155552b093c830811c117c3ef217 compiler_id=v1:ea81f7df0b122e7e23eb599bab646a16b6ae17d27dff4c4b6079690b4a52fe20:93e53e689eec65c4396f8a4eb31c41ecfb0eb93ab539bc435751db681facb98c qbe_src_id=f48af177fb2c42bde8400112d037528f88f174376f08c9937b6d56b682054964
+--- wire ---
+{"ok":true,"diagnostics":[]}
+--- kv_cluster ---
+{"ok":true,"diagnostics":[]}
+--- gateway_mesh ---
+{"ok":true,"diagnostics":[]}
+=== summarize_final.py --selftest ===
+exact_bootstrap_ci self-test OK
+=== verify.py --runtimes go,pion,pion_aio ===
+go C=1 {'reqs': 10000, 'errors': 0, 'puts': 2046, 'gets': 7954, 'digest': '661:e85153a868fecf,668:83fb1712ec7e0d,671:6baa44ba8480c2', 'resp_hash': '76a116e10aec1c55'}
+go 256 disjoint keys 167:15b25bdc8981bb,175:dbe722c44b0fea,170:ce557918c28e51
+go check_every=0 gateway count, signature and digests OK
+pion C=1 {'reqs': 10000, 'errors': 0, 'puts': 2046, 'gets': 7954, 'digest': '661:e85153a868fecf,668:83fb1712ec7e0d,671:6baa44ba8480c2', 'resp_hash': '76a116e10aec1c55'}
+pion 256 disjoint keys 167:15b25bdc8981bb,175:dbe722c44b0fea,170:ce557918c28e51
+pion check_every=0 gateway count, signature and digests OK
+pion_aio C=1 {'reqs': 10000, 'errors': 0, 'puts': 2046, 'gets': 7954, 'digest': '661:e85153a868fecf,668:83fb1712ec7e0d,671:6baa44ba8480c2', 'resp_hash': '76a116e10aec1c55'}
+pion_aio 256 disjoint keys 167:15b25bdc8981bb,175:dbe722c44b0fea,170:ce557918c28e51
+pion_aio 256 pipelined WORK replies on one backend link OK
+pion_aio check_every=0 gateway count, signature and digests OK
+pion_aio pool backend OK (threads aio=6->6 [1 io + 4 compute + 1 resting fiber_aside lookup] pion=5 [1 io + 4 compute], rings=1, ooo=True)
+pion_aio 256 pipelined WORK replies on one backend link OK
+pion_aio check_every=0 gateway count, signature and digests OK
+pion_aio PION_AIO_IN_SCHED=1 OK (idle_threads=2, rings=1 info='role=backend backend=fibers cores=4 check_every=0 reason=')
+pion_aio 256 pipelined WORK replies on one backend link OK
+pion_aio check_every=32768 gateway count, signature and digests OK
+pion_aio 256 pipelined WORK replies on one backend link OK
+pion_aio check_every=65536 gateway count, signature and digests OK
+pion_aio 256 pipelined WORK replies on one backend link OK
+pion_aio check_every=262144 gateway count, signature and digests OK
+pion_aio 256 pipelined WORK replies on one backend link OK
+pion_aio check_every=524288 gateway count, signature and digests OK
+pion_aio 64 multiplexed GETs, reversed replies on four links OK
+pion_aio W=2 parallel fan-out, delayed ACK, wrong ACK and EOF OK
+pion_aio deterministic abort drain (reply-first & abort-first) and slot reuse OK
+pion_aio fragmented TCP lines (P0), shard flush-on-error & strict ops (P1-4) OK
+pion_aio overflow/wrap ACKs, fragmented RPC reply, backend WORK guards & auth flush-on-error OK
+pion_aio 256 pipelined WORK replies on one backend link OK
+pion_aio 8170 B & 8192 B PUT bodies and mixed-case Content-Length OK

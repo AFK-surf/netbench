@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Independent correctness checks. No results from here enter the timing tables."""
+import argparse
 import asyncio
 import http.client
 import json
+import os
 import select
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import ExitStack, contextmanager
 from functools import cache
 from pathlib import Path
@@ -580,12 +584,168 @@ def verify_large_puts_and_ci_headers():
     print("pion_aio 8170 B & 8192 B PUT bodies and mixed-case Content-Length OK")
 
 
+def proc_threads(wrapper_pid):
+    child, = Path(f"/proc/{wrapper_pid}/task/{wrapper_pid}/children").read_text().split()
+    status_threads = None
+    for line in Path(f"/proc/{child}/status").read_text().splitlines():
+        if line.startswith("Threads:"):
+            status_threads = int(line.split(":", 1)[1].strip())
+            break
+    task_threads = len(list(Path(f"/proc/{child}/task").iterdir()))
+    check(status_threads, task_threads)
+    return status_threads
+
+
+def verify_pool_backend():
+    """Verify default pool backend: 1+4 threads, out-of-order mixed WORK, half-close, RST disconnect, guards, QUIT."""
+    with tempfile.TemporaryDirectory(prefix="nb_pool_") as tmp:
+        bport, = run_one.alloc_ports(1)
+        bready = Path(tmp) / "b.ready"
+        bnode = run_one.spawn_node("backend", "pion_aio", "gateway_mesh",
+                                   ["backend", str(bport), "4", str(bready), "0"], 4, Path(tmp))
+        pport, = run_one.alloc_ports(1)
+        pready = Path(tmp) / "p.ready"
+        pnode = run_one.spawn_node("backend", "pion", "gateway_mesh",
+                                   ["backend", str(pport), "4", str(pready)], 4, Path(tmp))
+        try:
+            run_one.wait_file(bready, procs=[bnode[:2]])
+            run_one.wait_file(pready, procs=[pnode[:2]])
+            aio_meta = run_one.aio_info([bnode], 4, 0)["backend"]
+            check("io_cores=1 compute_workers=4 check_every=0 mode=pool " in aio_meta["io_info"], True)
+            check(aio_meta["io_uring_fds"] >= 1, True)
+            aio_threads = proc_threads(bnode[1].pid)
+            pion_threads = proc_threads(pnode[1].pid)
+            # Active business threads: 1 aio::Fibers I/O thread + 4 compute threads (equal to pion).
+            # Startup snapshot reports 6 vs 5 total OS threads due to aio's process-level detached
+            # stall_watch thread (pion-native 9728de52: pion_aio_fiber.h:2486-2493,1712-1727, pion_aio.c:1841-1849).
+            check((aio_threads, pion_threads), (6, 5))
+
+            # 1. 256 mixed fast/slow pipelined WORK with immediate SHUT_WR.
+            frames, expected = [], []
+            for rid in range(1, 257):
+                if rid <= 8:
+                    kind, iters = "H", 2000000
+                elif rid % 16 == 0:
+                    kind, iters = "H", 200000
+                else:
+                    kind, iters = "F", 64
+                frames.append(f"WORK {rid} {kind} {rid} {iters}\n".encode())
+                expected.append(f"WOK {rid} {work(rid, iters)}\n".encode())
+            with socket.create_connection(("127.0.0.1", bport), timeout=10) as s, s.makefile("rb") as f:
+                s.sendall(b"".join(frames))
+                s.shutdown(socket.SHUT_WR)
+                received = []
+                while True:
+                    line = f.readline()
+                    if not line:
+                        break
+                    received.append(line)
+                check(sorted(received), sorted(expected))
+                out_of_order = received != expected
+            aio_threads_after = proc_threads(bnode[1].pid)
+            check(aio_threads_after, 6)
+
+            # 2. Abrupt mid-stream RST disconnect with heavy 2M-iter jobs in flight.
+            for _ in range(2):
+                s = socket.create_connection(("127.0.0.1", bport), timeout=5)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                burst = b"".join(f"WORK {i} H {i} 2000000\n".encode() for i in range(1, 33))
+                s.sendall(burst)
+                s.close()
+            time.sleep(0.05)
+
+            # 3. Healthy follow-up WORK + raw ID echo (0007); 4 compute threads may finish out of order.
+            with socket.create_connection(("127.0.0.1", bport), timeout=10) as s, s.makefile("rb") as f:
+                s.sendall(b"WORK 0007 F 1 1\nWORK 42 F 9 64\n")
+                got = [f.readline(), f.readline()]
+                want = [f"WOK 0007 {work(1, 1)}\n".encode(), f"WOK 42 {work(9, 64)}\n".encode()]
+                check(sorted(got), sorted(want))
+
+            # 4. Flush-on-error: valid WORK followed by bad frame must deliver WOK before closing.
+            with socket.create_connection(("127.0.0.1", bport), timeout=10) as s, s.makefile("rb") as f:
+                s.sendall(b"WORK 7 F 3 16\nBAD 8\n")
+                check(f.readline(), f"WOK 7 {work(3, 16)}\n".encode())
+                check(f.read(), b"")
+
+            # 5. Overflow / malformed WORK frames rejected cleanly.
+            for bad_work in (
+                b"BAD\n",
+                b"WORK 1 F 1 1 extra\n",
+                b"WORK 0007 F 1 9223372036854775808\n",
+                b"WORK 0007 F 1 18446744073709617152\n",
+                b"WORK 0007 F 9223372036854775808 1\n",
+            ):
+                with socket.create_connection(("127.0.0.1", bport), timeout=5) as s, s.makefile("rb") as f:
+                    s.sendall(bad_work)
+                    check(f.read(), b"")
+
+            # 6. Clean QUIT after valid work (process must exit 0 with no orphan threads).
+            with socket.create_connection(("127.0.0.1", bport), timeout=10) as s, s.makefile("rb") as f:
+                s.sendall(b"WORK 11 F 5 128\n")
+                check(f.readline(), f"WOK 11 {work(5, 128)}\n".encode())
+                s.sendall(b"QUIT 99\n")
+                check(f.readline(), b"BYE 99\n")
+                check(f.read(), b"")
+            with socket.create_connection(("127.0.0.1", pport), timeout=5) as s, s.makefile("rb") as f:
+                s.sendall(b"QUIT 1\n")
+                check(f.readline(), b"BYE 1\n")
+            check([bnode[1].wait(timeout=10), pnode[1].wait(timeout=10)], [0, 0])
+            print(f"pion_aio pool backend OK (threads aio={aio_threads}->{aio_threads_after} "
+                  f"[1 io + 4 compute + 1 detached stall_watch] pion={pion_threads} [1 io + 4 compute], "
+                  f"rings={aio_meta['io_uring_fds']}, ooo={out_of_order})")
+        finally:
+            run_one.wait_and_rss([bnode, pnode], timeout=0.1)
+
+
+def verify_insched_env():
+    """Verify PION_AIO_IN_SCHED=1 restores the legacy cores=4 in-scheduler backend."""
+    old = os.environ.get("PION_AIO_IN_SCHED")
+    os.environ["PION_AIO_IN_SCHED"] = "1"
+    try:
+        verify_gateway("pion_aio", 0)
+        with tempfile.TemporaryDirectory(prefix="nb_insched_") as tmp:
+            bport, = run_one.alloc_ports(1)
+            bready = Path(tmp) / "b.ready"
+            bnode = run_one.spawn_node("backend", "pion_aio", "gateway_mesh",
+                                       ["backend", str(bport), "4", str(bready), "0"], 4, Path(tmp))
+            try:
+                run_one.wait_file(bready, procs=[bnode[:2]])
+                meta = run_one.aio_info([bnode], 4, 0)["backend"]
+                check(" backend=fibers cores=4 check_every=0 " in meta["io_info"], True)
+                ithreads = proc_threads(bnode[1].pid)
+                with socket.create_connection(("127.0.0.1", bport), timeout=5) as s, s.makefile("rb") as f:
+                    s.sendall(b"WORK 0007 F 1 1\n")
+                    check(f.readline(), f"WOK 0007 {work(1, 1)}\n".encode())
+                    s.sendall(b"QUIT 1\n")
+                    check(f.readline(), b"BYE 1\n")
+                check(bnode[1].wait(timeout=5), 0)
+                print(f"pion_aio PION_AIO_IN_SCHED=1 OK (idle_threads={ithreads}, {proc_threads_note(meta)})")
+            finally:
+                run_one.wait_and_rss([bnode], timeout=0.1)
+    finally:
+        if old is None:
+            os.environ.pop("PION_AIO_IN_SCHED", None)
+        else:
+            os.environ["PION_AIO_IN_SCHED"] = old
+
+
+def proc_threads_note(meta):
+    return f"rings={meta['io_uring_fds']} info={meta['io_info']!r}"
+
+
 if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--runtimes", default="go,pion,beamc,pion_aio",
+                    help="Comma-separated runtimes for KV/gateway matrix (default: go,pion,beamc,pion_aio)")
+    args = ap.parse_args()
+    runtimes = [r.strip() for r in args.runtimes.split(",") if r.strip()]
     expected = reference_kv()
-    for runtime in ("go", "pion", "beamc", "pion_aio"):
+    for runtime in runtimes:
         verify_kv(runtime, expected)
         asyncio.run(verify_parallel(runtime))
         verify_gateway(runtime, 0)
+    verify_pool_backend()
+    verify_insched_env()
     for interval in (32768, 65536, 262144, 524288):
         verify_gateway("pion_aio", interval)
     verify_quorum()

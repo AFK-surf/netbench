@@ -232,7 +232,12 @@ def aio_info(nodes, workers: int, check_every: int) -> dict:
                 continue  # A transient fd closed during enumeration.
         line = Path(err.name).read_text().splitlines()[0]
         interval = check_every if name.startswith("backend") else 0
-        if not rings or f" backend=fibers cores={workers} check_every={interval} " not in line:
+        pool_banner = (
+            name.startswith("backend")
+            and interval == 0
+            and f" backend=fibers io_cores=1 compute_workers={workers} check_every=0 mode=pool " in line
+        )
+        if not rings or (not pool_banner and f" backend=fibers cores={workers} check_every={interval} " not in line):
             raise RuntimeError(f"{name}: unexpected aio backend ({rings} rings, {line})")
         info[name] = {"io_info": line, "io_uring_fds": rings}
     return info
