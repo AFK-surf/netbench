@@ -117,11 +117,17 @@ def validate(row, expected):
     if row["runtime"] == "pion_aio":
         if row["aio_check_every"] != row["interval"] or set(row["aio_nodes"]) != set(rss):
             raise ValueError("aio configuration mismatch")
+        workers = row["workers_per_node"]
         for name, node in row["aio_nodes"].items():
             every = row["interval"] if name.startswith("backend") else 0
             role = name.rstrip("012")
-            info = f"role={role} backend=fibers cores=4 check_every={every} "
-            if node["io_uring_fds"] <= 0 or not node["io_info"].startswith(info):
+            legacy = f"role={role} backend=fibers cores={workers} check_every={every} "
+            pool = (f"role=backend backend=fibers io_cores=1 compute_workers={workers} "
+                    f"check_every=0 mode=pool ")
+            valid_info = node["io_info"].startswith(legacy) or (
+                role == "backend" and every == 0 and node["io_info"].startswith(pool)
+            )
+            if node["io_uring_fds"] <= 0 or not valid_info:
                 raise ValueError(f"invalid backend: {name} {node}")
     if row["scenario"] == "kv_cluster":
         if not re.fullmatch(r"661:[0-9a-f]{14},668:[0-9a-f]{14},671:[0-9a-f]{14}", row["digest"]):
