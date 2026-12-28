@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Build all 4 runtimes + C harnesses and run alternating rounds of all 4 scenarios.
+# Build all 7 runtimes + C harnesses and run alternating rounds of all 4 scenarios.
 # Usage: bash scripts/run_all.sh [--quick] [rounds=3] [workers=4]
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"

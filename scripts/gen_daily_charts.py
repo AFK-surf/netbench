@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
 Generate daily netbench high-DPI PNG charts (2x DPR via headless Chromium):
-  1. daily_<DATE>_overview.png : Full 6-runtime dual-regime overview (all 10 cells + Peak RSS + Cold Boot + host audit)
-  2. daily_<DATE>_delta.png    : Day-over-day delta vs previous run across all 10 cells (beamc, Pion, BEAM & Go anchors, flagging >=3% gains/regressions)
+  1. daily_<DATE>_overview.png : Full 6/7-runtime dual-regime overview (all 10 cells + Peak RSS + Cold Boot + host audit)
+  2. daily_<DATE>_delta.png    : Day-over-day delta vs previous run across all 10 cells (beamc, Pion, Pion+aio when present, BEAM & Go anchors, flagging >=3% gains/regressions)
 """
 import argparse
 import json
+import math
 import os
 import re
 import statistics
@@ -64,6 +65,7 @@ def load_med(path: Path, bimodal: bool = False):
             agg[kk] = statistics.median(vals)
             agg[kk + "_min"] = min(vals)
             agg[kk + "_max"] = max(vals)
+        agg["round_n"] = len(rows)
         if bimodal and "colabg4" in path.name and k[0] in BIMODAL:
             tk, th = BIMODAL[k[0]]
             vals = [r[tk] for r in rows if tk in r]
@@ -94,8 +96,105 @@ def load_hol_med(path: Path):
             agg[kk] = statistics.median(vals)
             agg[kk + "_min"] = min(vals)
             agg[kk + "_max"] = max(vals)
+        agg["round_n"] = len(rows)
         med[rt] = agg
     return med, count, errors
+
+
+def _require_pos(ds, key, metric: str, ctx: str) -> float:
+    if key not in ds:
+        raise ValueError(f"missing {ctx}: key={key!r}")
+    val = ds[key].get(metric)
+    if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(val) or val <= 0:
+        raise ValueError(f"invalid non-positive metric {ctx}: key={key!r} metric={metric!r} value={val!r}")
+    return float(val)
+
+
+OVERVIEW_SCENARIOS = [
+    ("kv_cluster", "qps", "p99_us", "req/s", "1. 分片 Quorum KV", "P99"),
+    ("pubsub_mesh", "deliveries_per_s", "remote_p99_us", "msg/s", "2. 三节点 Pub/Sub", "跨节点 P99"),
+    ("raft_log", "ops_per_s", "p99_us", "ops/s", "3. 三节点 Raft 日志", "P99"),
+    ("gateway_mesh", "qps", "fast_p99_us", "req/s", "4a. 混合负载网关", "快路径 P99"),
+]
+
+DELTA_ITEMS = [
+    ("kv_cluster", "qps", "p99_us", "1. 分片 Quorum KV", "P99", False),
+    ("pubsub_mesh", "deliveries_per_s", "remote_p99_us", "2. 三节点 Pub/Sub", "跨节点 P99", False),
+    ("raft_log", "ops_per_s", "p99_us", "3. 三节点 Raft 日志", "P99", False),
+    ("gateway_mesh", "qps", "fast_p99_us", "4a. 混合负载网关", "快路径 P99", False),
+    ("gateway_mesh_hol", "qps", "fast_p99_us", "4b. 2M 突发 HoL（快路径隔离）", "快路径 P99", True),
+]
+
+
+def validate_datasets(cur_a, cur_b, hol_a, hol_b, prev_a, prev_b, phol_a, phol_b):
+    cur_has_pa = (
+        any(rt == "pion_aio" for _, rt in cur_a)
+        or any(rt == "pion_aio" for _, rt in cur_b)
+        or "pion_aio" in hol_a
+        or "pion_aio" in hol_b
+    )
+    runtimes = list(ALL_RUNTIMES) if cur_has_pa else [r for r in ALL_RUNTIMES if r != "pion_aio"]
+
+    round_counts = []
+    for reg_name, ds in (("cur_norm", cur_a), ("cur_over", cur_b)):
+        for sc, tk, pk, *_ in OVERVIEW_SCENARIOS:
+            for rt in runtimes:
+                _require_pos(ds, (sc, rt), tk, f"{reg_name} {sc}/{rt}")
+                _require_pos(ds, (sc, rt), pk, f"{reg_name} {sc}/{rt}")
+                round_counts.append(int(ds[(sc, rt)]["round_n"]))
+    for reg_name, hds in (("cur_norm_hol", hol_a), ("cur_over_hol", hol_b)):
+        for rt in runtimes:
+            _require_pos(hds, rt, "qps", f"{reg_name} gateway_mesh_hol/{rt}")
+            _require_pos(hds, rt, "fast_p99_us", f"{reg_name} gateway_mesh_hol/{rt}")
+            round_counts.append(int(hds[rt]["round_n"]))
+
+    # Validate previous run: all 6 core runtimes + anchors (go, beam) finite and > 0 in all 10 cells.
+    prev_core_rts = [r for r in ALL_DELTA_RTS if r != "pion_aio"]
+    for reg_name, ds in (("prev_norm", prev_a), ("prev_over", prev_b)):
+        for sc, tk, pk, *_ in OVERVIEW_SCENARIOS:
+            for rt in prev_core_rts:
+                _require_pos(ds, (sc, rt), tk, f"{reg_name} {sc}/{rt}")
+                _require_pos(ds, (sc, rt), pk, f"{reg_name} {sc}/{rt}")
+    for reg_name, hds in (("prev_norm_hol", phol_a), ("prev_over_hol", phol_b)):
+        for rt in prev_core_rts:
+            _require_pos(hds, rt, "qps", f"{reg_name} gateway_mesh_hol/{rt}")
+            _require_pos(hds, rt, "fast_p99_us", f"{reg_name} gateway_mesh_hol/{rt}")
+
+    # Check previous pion_aio completeness strictly across all 10 cells (0/10 = Day-1 baseline, 10/10 = 7->7, 1..9 = error).
+    prev_pa_present = []
+    prev_pa_missing = []
+    for sc, tk, pk, _, _, is_hol in DELTA_ITEMS:
+        for reg_name, pds in (
+            ("prev_norm_hol" if is_hol else "prev_norm", phol_a if is_hol else prev_a),
+            ("prev_over_hol" if is_hol else "prev_over", phol_b if is_hol else prev_b),
+        ):
+            key = "pion_aio" if is_hol else (sc, "pion_aio")
+            if key in pds:
+                _require_pos(pds, key, tk, f"{reg_name} {sc}/pion_aio")
+                _require_pos(pds, key, pk, f"{reg_name} {sc}/pion_aio")
+                prev_pa_present.append(f"{reg_name}:{sc}")
+            else:
+                prev_pa_missing.append(f"{reg_name}:{sc}")
+    if prev_pa_present and prev_pa_missing:
+        raise ValueError(
+            f"partial prev pion_aio coverage ({len(prev_pa_present)}/10 present); missing: {', '.join(prev_pa_missing)}"
+        )
+    pa_has_prev = len(prev_pa_present) == 10
+    if cur_has_pa and pa_has_prev:
+        delta_rts = list(ALL_DELTA_RTS)
+    elif cur_has_pa:
+        delta_rts = list(ALL_DELTA_RTS)
+    else:
+        delta_rts = [r for r in ALL_DELTA_RTS if r != "pion_aio"]
+
+    return {
+        "runtimes": runtimes,
+        "delta_rts": delta_rts,
+        "cur_has_pa": cur_has_pa,
+        "pa_has_prev": pa_has_prev,
+        "min_n": min(round_counts),
+        "max_n": max(round_counts),
+    }
 
 
 def parse_host_log(path: Path):
@@ -174,23 +273,14 @@ def fmt_ms(us: float) -> str:
     return f"{ms:.2f}ms"
 
 
-def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total_errs):
-    scenarios = [
-        ("kv_cluster", "qps", "p99_us", "req/s", "1. 分片 Quorum KV", "P99"),
-        ("pubsub_mesh", "deliveries_per_s", "remote_p99_us", "msg/s", "2. 三节点 Pub/Sub", "跨节点 P99"),
-        ("raft_log", "ops_per_s", "p99_us", "ops/s", "3. 三节点 Raft 日志", "P99"),
-        ("gateway_mesh", "qps", "fast_p99_us", "req/s", "4a. 混合负载网关", "快路径 P99"),
-    ]
-
-    runtimes = [
-        rt for rt in ALL_RUNTIMES
-        if all((sc, rt) in cur_a for sc, *_ in scenarios)
-        and all((sc, rt) in cur_b for sc, *_ in scenarios)
-        and rt in hol_a and rt in hol_b
-    ]
+def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total_errs, audit):
+    scenarios = OVERVIEW_SCENARIOS
+    runtimes = audit["runtimes"]
     n_rt = len(runtimes)
     rt_word = {6: "六运行时", 7: "七运行时"}.get(n_rt, f"{n_rt} 运行时")
     canvas_h = 678 + max(0, n_rt - 6) * 44
+    min_n, max_n = audit["min_n"], audit["max_n"]
+    round_lbl = f"全部 {min_n} 轮" if min_n == max_n else f"轮次不齐（{min_n}–{max_n} 轮）"
 
     # Count #1 winners across all 10 cells
     wins = defaultdict(int)
@@ -293,9 +383,9 @@ def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total
     mchip_fs = "9.2px" if n_rt >= 7 else "10.0px"
 
     quiet_badge = f"{host_info['quiet_n']}/{host_info['total_n']} 轮静载（{host_info['bmin']}–{host_info['bmax']}% busy）"
-    badge_bg = "#ECFDF5" if host_info["quiet_n"] >= 27 and total_errs == 0 else "#FEF3C7"
-    badge_bd = "#6EE7B7" if host_info["quiet_n"] >= 27 and total_errs == 0 else "#FCD34D"
-    badge_fg = "#065F46" if host_info["quiet_n"] >= 27 and total_errs == 0 else "#92400E"
+    badge_bg = "#ECFDF5" if host_info["quiet_n"] >= 27 and total_errs == 0 and min_n == max_n else "#FEF3C7"
+    badge_bd = "#6EE7B7" if host_info["quiet_n"] >= 27 and total_errs == 0 and min_n == max_n else "#FCD34D"
+    badge_fg = "#065F46" if host_info["quiet_n"] >= 27 and total_errs == 0 and min_n == max_n else "#92400E"
 
     html = f"""<!doctype html>
 <html><head><meta charset="utf-8"><style>
@@ -336,7 +426,7 @@ def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total
       <div class="subtitle">OTP {host_info['otp_v']} BEAM · beamc {args.beamc_sha} · Go 1.24 · Pion {args.pion_sha}{aio_sub} · Node {host_info['node_v']} · Bun {host_info['bun_v']} · 压测机 {args.host}</div>
     </div>
     <div class="hdr-r">
-      <div class="pill">静载审计：{quiet_badge} · {total_runs} 轮 0 错误</div>
+      <div class="pill">静载审计：{quiet_badge} · {total_runs} 轮 {total_errs} 错误</div>
       <div class="legend">{legend_html}</div>
     </div>
   </div>
@@ -354,30 +444,18 @@ def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total
   <div class="mstrip">{''.join(rss_cells)}</div>
   <div class="footer">
     <span>全场第一分布（10 格）：{win_str} · beamc 相对 OTP 29 BEAM {bc_beats_beam}/10 格领先。</span>
-    <span>上方资源条为 5 场景均值集群 Peak RSS（常规/超订，MB）与常规冷启耗时（ms）；全部 3 轮交替轮换取中位数。</span>
+    <span>上方资源条为 5 场景均值集群 Peak RSS（常规/超订，MB）与常规冷启耗时（ms）；{round_lbl}交替轮换取中位数。</span>
   </div>
 </body></html>"""
     render(html, Path(args.out_overview), 1480, canvas_h)
 
 
-def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b, host_info):
-    items = [
-        ("kv_cluster", "qps", "p99_us", "1. 分片 Quorum KV", "P99", False),
-        ("pubsub_mesh", "deliveries_per_s", "remote_p99_us", "2. 三节点 Pub/Sub", "跨节点 P99", False),
-        ("raft_log", "ops_per_s", "p99_us", "3. 三节点 Raft 日志", "P99", False),
-        ("gateway_mesh", "qps", "fast_p99_us", "4a. 混合负载网关", "快路径 P99", False),
-        ("gateway_mesh_hol", "qps", "fast_p99_us", "4b. 2M 突发 HoL（快路径隔离）", "快路径 P99", True),
-    ]
-
-    delta_rts = [
-        rt for rt in ALL_DELTA_RTS
-        if all((sc, rt) in cur_a for sc, _, _, _, _, is_hol in items if not is_hol)
-        and all((sc, rt) in cur_b for sc, _, _, _, _, is_hol in items if not is_hol)
-        and rt in hol_a and rt in hol_b
-    ]
+def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b, host_info, audit):
+    items = DELTA_ITEMS
+    delta_rts = audit["delta_rts"]
     tracked_rts = [rt for rt in ("beamc", "pion", "pion_aio") if rt in delta_rts]
-    has_pa = "pion_aio" in delta_rts
-    pa_has_prev = has_pa and all((sc, "pion_aio") in prev_a for sc, _, _, _, _, is_hol in items if not is_hol) and "pion_aio" in phol_a
+    has_pa = audit["cur_has_pa"]
+    pa_has_prev = has_pa and audit["pa_has_prev"]
 
     # Collect stats for beamc, pion (and pion_aio when present)
     stats = {rt: {"up": 0, "flat": 0, "down": 0, "regs": [], "gains": [], "base": 0} for rt in tracked_rts}
@@ -536,8 +614,10 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
 
     quiet_note = f"{args.host} {host_info['quiet_n']}/{host_info['total_n']} 轮静载（{host_info['bmin']}–{host_info['bmax']}% busy）"
     aio_sub = ""
-    if args.aio_sha:
-        aio_sub = f" · aio {args.prev_aio_sha} → {args.aio_sha}" if args.prev_aio_sha else f" · aio {args.aio_sha}（首日基线）"
+    if has_pa and not pa_has_prev:
+        aio_sub = f" · aio {args.aio_sha}（首日基线）" if args.aio_sha else " · aio 首日基线"
+    elif has_pa and pa_has_prev and args.aio_sha:
+        aio_sub = f" · aio {args.prev_aio_sha} → {args.aio_sha}" if args.prev_aio_sha else f" · aio {args.aio_sha}"
     pa_footer = ""
     if has_pa:
         pa_s = stats["pion_aio"]
@@ -652,13 +732,14 @@ def main():
     prev_b, _, _ = load_med(Path(args.prev_over))
     phol_b, _, _ = load_hol_med(Path(args.prev_over_hol))
 
+    audit = validate_datasets(cur_a, cur_b, hol_a, hol_b, prev_a, prev_b, phol_a, phol_b)
     host_info = parse_host_log(Path(args.host_log))
     total_runs = ca_n + ha_n + cb_n + hb_n
     total_errs = ca_e + ha_e + cb_e + hb_e
 
-    make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total_errs)
-    make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b, host_info)
-    print(f"Generated {args.out_overview} and {args.out_delta} (runs={total_runs}, errs={total_errs}, quiet={host_info['quiet_n']}/{host_info['total_n']})")
+    make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total_errs, audit)
+    make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b, host_info, audit)
+    print(f"Generated {args.out_overview} and {args.out_delta} (runs={total_runs}, errs={total_errs}, rounds={audit['min_n']}-{audit['max_n']}, quiet={host_info['quiet_n']}/{host_info['total_n']})")
 
 
 if __name__ == "__main__":

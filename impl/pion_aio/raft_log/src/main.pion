@@ -58,24 +58,30 @@ fn dial_retry(io : aio::Io, port : Int) -> Result[aio::Conn, aio::IoError] {
 val struct WalEntry { index : Int64; crc : Int64; op : String }
 val struct CommitResult { ok : Bool; index : Int64; crc : Int64 }
 val struct WakeItem { ch : Channel[CommitResult]; res : CommitResult }
+val struct CtrlWaiter { expect_bye : Bool; ch : Channel[String] }
 
-fn apply_up_to(wal : Array[WalEntry], applied_idx : Int64, target : Int64, hash0 : Int64) -> (Int64, Int64) {
-  let mut ai = applied_idx
-  let mut sh = hash0
-  while ai < target {
-    ai = ai + 1L
-    sh = wire::fnv32_update_str(sh, wal[(ai - 1L).to_int()].op)
-  }
-  (ai, sh)
+struct FollowerState {
+  mut last_idx : Int64
+  mut applied_idx : Int64
+  mut state_hash : Int64
+  wal : Array[WalEntry]
 }
 
-fn run_follower(io : aio::Io, l : aio::Listener, c : aio::Conn, crc_tab : ImmArray[Int64]) -> Unit {
+fn apply_up_to(fs : FollowerState, target : Int64) -> Unit {
+  while fs.applied_idx < target {
+    fs.applied_idx = fs.applied_idx + 1L
+    fs.state_hash = wire::fnv32_update_str(fs.state_hash, fs.wal[(fs.applied_idx - 1L).to_int()].op)
+  }
+}
+
+fn flush_if_tail(io : aio::Io, c : aio::Conn, r : wire::Reader, o : wire::Out) -> Bool {
+  if !r.has_line() && o.len > 0 { return o.flush(io, c) }
+  true
+}
+
+fn run_follower(io : aio::Io, l : aio::Listener, c : aio::Conn, crc_tab : ImmArray[Int64], fstate : Mutex[FollowerState]) -> Unit {
   let r = wire::reader(io, c, capacity=65536)
   let o = wire::out(8192)
-  let wal : Array[WalEntry] = Array::with_capacity(65536)
-  let mut last_idx = 0L
-  let mut applied_idx = 0L
-  let mut state_hash = 2166136261L
   while r.line_range() {
     let s1 = wire::find_sp(r.buf, r.lo, r.hi)
     if s1 > r.lo && wire::eq_str(r.buf, r.lo, s1, "AE") {
@@ -84,32 +90,46 @@ fn run_follower(io : aio::Io, l : aio::Listener, c : aio::Conn, crc_tab : ImmArr
       let s3 = if s2 > s1 + 1 { wire::find_sp(r.buf, s2 + 1, r.hi) } else { -1 }
       let s4 = if s3 > s2 + 1 { wire::find_sp(r.buf, s3 + 1, r.hi) } else { -1 }
       let s5 = if s4 > s3 + 1 { wire::find_sp(r.buf, s4 + 1, r.hi) } else { -1 }
-      if s5 <= s4 + 1 { continue }
-      let idx = match wire::parse_i64(r.buf, s2 + 1, s3) { Some(v) => v; None => continue }
-      let prev_idx = match wire::parse_i64(r.buf, s3 + 1, s4) { Some(v) => v; None => continue }
-      let commit_idx = match wire::parse_i64(r.buf, s4 + 1, s5) { Some(v) => v; None => continue }
-      if prev_idx != last_idx {
-        o.str("NACK "); o.bytes(r.buf, s1 + 1, s2); o.byte(b' '); o.int(last_idx); o.byte(b'\n')
-        if (!r.has_line() || o.len >= 4096) && !o.flush(io, c) { io.close(c); return }
+      if s2 <= s1 + 1 || s5 <= s4 + 1 {
+        if !flush_if_tail(io, c, r, o) { io.close(c); return }
         continue
       }
+      let idx = match wire::parse_i64(r.buf, s2 + 1, s3) { Some(v) => v; None => { if !flush_if_tail(io, c, r, o) { io.close(c); return }; continue } }
+      let prev_idx = match wire::parse_i64(r.buf, s3 + 1, s4) { Some(v) => v; None => { if !flush_if_tail(io, c, r, o) { io.close(c); return }; continue } }
+      let commit_idx = match wire::parse_i64(r.buf, s4 + 1, s5) { Some(v) => v; None => { if !flush_if_tail(io, c, r, o) { io.close(c); return }; continue } }
       let op_lo = s5 + 1
-      let crc = crc32_idx_bytes(crc_tab, idx, r.buf, op_lo, r.hi)
-      wal.push(WalEntry::{ index: idx, crc: crc, op: r.buf.view(op_lo, r.hi).to_string() })
-      last_idx = idx
-      let (nai, nsh) = apply_up_to(wal, applied_idx, commit_idx.min(last_idx), state_hash)
-      applied_idx = nai; state_hash = nsh
-      o.str("ACK "); o.bytes(r.buf, s1 + 1, s2); o.byte(b' '); o.int(idx); o.byte(b' '); o.hex(crc, 8); o.byte(b'\n')
+      let (accepted, reply_idx, crc) = fstate.with_lock(fn(fs) {
+        if prev_idx != fs.last_idx || idx != prev_idx + 1L {
+          return (false, fs.last_idx, 0L)
+        }
+        let crc = crc32_idx_bytes(crc_tab, idx, r.buf, op_lo, r.hi)
+        fs.wal.push(WalEntry::{ index: idx, crc: crc, op: r.buf.view(op_lo, r.hi).to_string() })
+        fs.last_idx = idx
+        apply_up_to(fs, commit_idx.min(fs.last_idx))
+        (true, idx, crc)
+      })
+      if !accepted {
+        o.str("NACK "); o.bytes(r.buf, s1 + 1, s2); o.byte(b' '); o.int(reply_idx); o.byte(b'\n')
+      } else {
+        o.str("ACK "); o.bytes(r.buf, s1 + 1, s2); o.byte(b' '); o.int(reply_idx); o.byte(b' '); o.hex(crc, 8); o.byte(b'\n')
+      }
       if (!r.has_line() || o.len >= 4096) && !o.flush(io, c) { io.close(c); return }
     } else if s1 > r.lo && wire::eq_str(r.buf, r.lo, s1, "SYNC") {
-      if wire::find_sp(r.buf, s1 + 1, r.hi) >= 0 { continue }
-      let commit_idx = match wire::parse_i64(r.buf, s1 + 1, r.hi) { Some(v) => v; None => continue }
-      let (nai, nsh) = apply_up_to(wal, applied_idx, commit_idx.min(last_idx), state_hash)
-      applied_idx = nai; state_hash = nsh
-      o.str("STATE "); o.int(last_idx); o.byte(b' '); o.int(applied_idx); o.byte(b' '); o.hex(state_hash, 14); o.byte(b'\n')
+      if wire::find_sp(r.buf, s1 + 1, r.hi) >= 0 {
+        if !flush_if_tail(io, c, r, o) { io.close(c); return }
+        continue
+      }
+      let commit_idx = match wire::parse_i64(r.buf, s1 + 1, r.hi) { Some(v) => v; None => { if !flush_if_tail(io, c, r, o) { io.close(c); return }; continue } }
+      let (li, ai, sh) = fstate.with_lock(fn(fs) {
+        apply_up_to(fs, commit_idx.min(fs.last_idx))
+        (fs.last_idx, fs.applied_idx, fs.state_hash)
+      })
+      o.str("STATE "); o.int(li); o.byte(b' '); o.int(ai); o.byte(b' '); o.hex(sh, 14); o.byte(b'\n')
       if !o.flush(io, c) { io.close(c); return }
     } else if wire::eq_str(r.buf, r.lo, r.hi, "QUIT") {
       o.str("BYE\n"); let _ = o.flush(io, c); io.close_listener(l); io.close(c); return
+    } else if !flush_if_tail(io, c, r, o) {
+      io.close(c); return
     }
   }
   let _ = o.flush(io, c); io.close(c)
@@ -122,7 +142,11 @@ struct LeaderCore {
   match_idx : Array[Int64]
   f_head : Array[Int]
   f_q : Array[Array[String]]
+  dead : Array[Bool]
   mut dead_followers : Int
+  mut closing : Bool
+  ctrl_head : Array[Int]
+  ctrl_q : Array[Array[CtrlWaiter]]
   wal : Array[WalEntry]
   waiters : Map[Int64, Channel[CommitResult]]
   ae_buf : wire::Out
@@ -131,7 +155,6 @@ struct LeaderCore {
 struct Leader {
   core : Mutex[LeaderCore]
   f_wake : ImmArray[Channel[Unit]]
-  stat_ch : ImmArray[Channel[String]]
   crc_tab : ImmArray[Int64]
 }
 
@@ -141,10 +164,57 @@ fn wake_if_needed(ld : Leader, w0 : Bool, w1 : Bool) -> Unit {
 }
 
 fn push_both(c : LeaderCore, msg : String) -> (Bool, Bool) {
-  let w0 = c.f_q[0].length() == c.f_head[0]
-  let w1 = c.f_q[1].length() == c.f_head[1]
-  c.f_q[0].push(msg); c.f_q[1].push(msg)
+  let mut w0 = false
+  let mut w1 = false
+  if !c.dead[0] {
+    w0 = c.f_q[0].length() == c.f_head[0]
+    c.f_q[0].push(msg)
+  }
+  if !c.dead[1] {
+    w1 = c.f_q[1].length() == c.f_head[1]
+    c.f_q[1].push(msg)
+  }
   (w0, w1)
+}
+
+fn mark_follower_dead(ld : Leader, fid : Int) -> Unit {
+  let wakes : Array[WakeItem] = []
+  let ctrls : Array[Channel[String]] = []
+  ld.core.with_lock(fn(c) {
+    if c.dead[fid] { return }
+    c.dead[fid] = true
+    c.dead_followers = c.dead_followers + 1
+    c.f_q[fid].clear()
+    c.f_head[fid] = 0
+    let cq = c.ctrl_q[fid]
+    let hd = c.ctrl_head[fid]
+    for i in hd..<cq.length() { ctrls.push(cq[i].ch) }
+    cq.clear()
+    c.ctrl_head[fid] = 0
+    if c.dead_followers >= 2 {
+      for k in c.waiters.keys() {
+        if c.waiters.get(k) is Some(ch) {
+          wakes.push(WakeItem::{ ch: ch, res: CommitResult::{ ok: false, index: 0L, crc: 0L } })
+        }
+      }
+      c.waiters.clear()
+    }
+  })
+  ld.f_wake[fid].close()
+  for i in 0..<ctrls.length() { let _ = ctrls[i].try_send("") }
+  for i in 0..<wakes.length() { let _ = wakes[i].ch.try_send(wakes[i].res) }
+}
+
+fn pop_ctrl(ld : Leader, fid : Int) -> Option[CtrlWaiter] {
+  ld.core.with_lock(fn(c) {
+    let cq = c.ctrl_q[fid]
+    let hd = c.ctrl_head[fid]
+    if hd >= cq.length() { return None }
+    let w = cq[hd]
+    let nh = hd + 1
+    if nh >= cq.length() { cq.clear(); c.ctrl_head[fid] = 0 } else { c.ctrl_head[fid] = nh }
+    Some(w)
+  })
 }
 
 fn follower_writer(io : aio::Io, ld : Leader, fid : Int, conn : aio::Conn) -> Unit {
@@ -166,10 +236,12 @@ fn follower_writer(io : aio::Io, ld : Leader, fid : Int, conn : aio::Conn) -> Un
       if batch.length() == 0 { break }
       o.reset()
       for i in 0..<batch.length() { out_str_fast(o, batch[i]) }
-      if !o.flush(io, conn) { io.close(conn); return }
+      if !o.flush(io, conn) { break }
       if !more { break }
     }
   }
+  mark_follower_dead(ld, fid)
+  io.close(conn)
 }
 
 fn on_ack(ld : Leader, fid : Int, idx : Int64, wakes : Array[WakeItem]) -> Unit {
@@ -192,22 +264,6 @@ fn on_ack(ld : Leader, fid : Int, idx : Int64, wakes : Array[WakeItem]) -> Unit 
   wakes.clear()
 }
 
-fn abort_waiters_if_both_dead(ld : Leader) -> Unit {
-  let wakes : Array[WakeItem] = []
-  ld.core.with_lock(fn(c) {
-    c.dead_followers = c.dead_followers + 1
-    if c.dead_followers >= 2 {
-      for k in c.waiters.keys() {
-        if c.waiters.get(k) is Some(ch) {
-          wakes.push(WakeItem::{ ch: ch, res: CommitResult::{ ok: false, index: 0L, crc: 0L } })
-        }
-      }
-      c.waiters.clear()
-    }
-  })
-  for i in 0..<wakes.length() { let _ = wakes[i].ch.try_send(wakes[i].res) }
-}
-
 fn follower_reader(io : aio::Io, ld : Leader, fid : Int, conn : aio::Conn) -> Unit {
   let r = wire::reader(io, conn, capacity=65536)
   let wakes : Array[WakeItem] = Array::with_capacity(64)
@@ -225,16 +281,40 @@ fn follower_reader(io : aio::Io, ld : Leader, fid : Int, conn : aio::Conn) -> Un
     } else {
       if max_ack > 0L { on_ack(ld, fid, max_ack, wakes); max_ack = 0L }
       if s1 > r.lo && wire::eq_str(r.buf, r.lo, s1, "STATE") {
-        let _ = ld.stat_ch[fid].try_send(r.buf.view(r.lo, r.hi).to_string())
+        match pop_ctrl(ld, fid) {
+          Some(w) => {
+            if w.expect_bye { w.ch.close(); break }
+            let _ = w.ch.try_send(r.buf.view(r.lo, r.hi).to_string())
+          }
+          None => break
+        }
       } else if wire::eq_str(r.buf, r.lo, r.hi, "BYE") {
-        let _ = ld.stat_ch[fid].try_send("BYE"); break
-      } else if s1 > r.lo && wire::eq_str(r.buf, r.lo, s1, "NACK") { break }
+        match pop_ctrl(ld, fid) {
+          Some(w) => {
+            if !w.expect_bye { w.ch.close(); break }
+            let _ = w.ch.try_send("BYE")
+            break
+          }
+          None => break
+        }
+      } else if s1 > r.lo && wire::eq_str(r.buf, r.lo, s1, "NACK") {
+        break
+      }
     }
   }
   if max_ack > 0L { on_ack(ld, fid, max_ack, wakes) }
-  ld.stat_ch[fid].close()
-  abort_waiters_if_both_dead(ld)
+  mark_follower_dead(ld, fid)
   io.close(conn)
+}
+
+fn wait_bye_bounded(io : aio::Io, ch : Channel[String]) -> Unit {
+  let _ = io.group(fn(tg) {
+    let _ = io.start(tg, fn() {
+      if io.sleep(2000L) is Ok(_) { ch.close() }
+    })
+    let _ = io.take(ch)
+    io.cancel_group(tg)
+  })
 }
 
 fn leader_client(io : aio::Io, l : aio::Listener, c : aio::Conn, ld : Leader) -> Unit {
@@ -249,7 +329,8 @@ fn leader_client(io : aio::Io, l : aio::Listener, c : aio::Conn, ld : Leader) ->
       let req_id = r.buf.view(s1 + 1, s2).to_string()
       let op_lo = s2 + 1
       let op = r.buf.view(op_lo, r.hi).to_string()
-      let (w0, w1) = ld.core.with_lock(fn(core) {
+      let (ok, w0, w1) = ld.core.with_lock(fn(core) {
+        if core.closing || core.dead_followers >= 2 { return (false, false, false) }
         let prev = core.last_idx
         let idx = prev + 1L
         core.last_idx = idx
@@ -267,8 +348,10 @@ fn leader_client(io : aio::Io, l : aio::Listener, c : aio::Conn, ld : Leader) ->
         ab.byte(b' ')
         out_str_fast(ab, op)
         ab.byte(b'\n')
-        push_both(core, ab.buf.view(0, ab.len).to_string())
+        let (w0, w1) = push_both(core, ab.buf.view(0, ab.len).to_string())
+        (true, w0, w1)
       })
+      if !ok { break }
       wake_if_needed(ld, w0, w1)
       match io.take(ch) {
         Ok(Some(res)) => {
@@ -279,24 +362,68 @@ fn leader_client(io : aio::Io, l : aio::Listener, c : aio::Conn, ld : Leader) ->
         _ => break
       }
     } else if wire::eq_str(r.buf, r.lo, r.hi, "STAT") {
-      let (ci, sh, w0, w1) = ld.core.with_lock(fn(core) {
+      let c0 : Channel[String] = Channel::new(1)
+      let c1 : Channel[String] = Channel::new(1)
+      let (ok, ci, sh, w0, w1, l0, l1) = ld.core.with_lock(fn(core) {
+        if core.closing { return (false, 0L, 0L, false, false, false, false) }
         let ci = core.commit_idx
-        let (w0, w1) = push_both(core, "SYNC \{ci}\n")
-        (ci, core.state_hash, w0, w1)
+        let msg = "SYNC \{ci}\n"
+        let mut w0 = false
+        let mut w1 = false
+        let mut l0 = false
+        let mut l1 = false
+        if !core.dead[0] {
+          l0 = true
+          w0 = core.f_q[0].length() == core.f_head[0]
+          core.f_q[0].push(msg)
+          core.ctrl_q[0].push(CtrlWaiter::{ expect_bye: false, ch: c0 })
+        }
+        if !core.dead[1] {
+          l1 = true
+          w1 = core.f_q[1].length() == core.f_head[1]
+          core.f_q[1].push(msg)
+          core.ctrl_q[1].push(CtrlWaiter::{ expect_bye: false, ch: c1 })
+        }
+        (true, ci, core.state_hash, w0, w1, l0, l1)
       })
+      if !ok { c0.close(); c1.close(); break }
       wake_if_needed(ld, w0, w1)
-      let s0 = match io.take(ld.stat_ch[0]) { Ok(Some(s)) => s; _ => "" }
-      let s1 = match io.take(ld.stat_ch[1]) { Ok(Some(s)) => s; _ => "" }
+      let s0 = if l0 { match io.take(c0) { Ok(Some(s)) => s; _ => "" } } else { "" }
+      let s1 = if l1 { match io.take(c1) { Ok(Some(s)) => s; _ => "" } } else { "" }
+      c0.close(); c1.close()
       o.reset(); o.str("STATE "); o.int(ci); o.byte(b' '); o.hex(sh, 14)
       o.str(" f1=["); o.str(s0); o.str("] f2=["); o.str(s1); o.str("]\n")
       if !o.flush(io, c) { break }
     } else if wire::eq_str(r.buf, r.lo, r.hi, "QUIT") {
-      let (w0, w1) = ld.core.with_lock(fn(core) { push_both(core, "QUIT\n") })
+      let c0 : Channel[String] = Channel::new(1)
+      let c1 : Channel[String] = Channel::new(1)
+      let (w0, w1, l0, l1) = ld.core.with_lock(fn(core) {
+        core.closing = true
+        let mut w0 = false
+        let mut w1 = false
+        let mut l0 = false
+        let mut l1 = false
+        if !core.dead[0] {
+          l0 = true
+          w0 = core.f_q[0].length() == core.f_head[0]
+          core.f_q[0].push("QUIT\n")
+          core.ctrl_q[0].push(CtrlWaiter::{ expect_bye: true, ch: c0 })
+        }
+        if !core.dead[1] {
+          l1 = true
+          w1 = core.f_q[1].length() == core.f_head[1]
+          core.f_q[1].push("QUIT\n")
+          core.ctrl_q[1].push(CtrlWaiter::{ expect_bye: true, ch: c1 })
+        }
+        (w0, w1, l0, l1)
+      })
       wake_if_needed(ld, w0, w1)
-      let _ = io.take(ld.stat_ch[0]); let _ = io.take(ld.stat_ch[1])
+      if l0 { wait_bye_bounded(io, c0) }
+      if l1 { wait_bye_bounded(io, c1) }
+      c0.close(); c1.close()
       o.reset(); o.str("BYE\n"); let _ = o.flush(io, c)
       ld.f_wake[0].close(); ld.f_wake[1].close()
-      io.close_listener(l); io.close(c); return
+      io.close_listener(l); io.close(c); ch.close(); return
     }
   }
   ch.close(); io.close(c)
@@ -312,8 +439,13 @@ pub fn main(w : World) -> Int {
   let crc_tab = make_crc32_table()
   wire::run(w, role, workers, 0L, fn(io, g) {
     if role == "follower" {
+      let fs = FollowerState::{
+        last_idx: 0L, applied_idx: 0L, state_hash: 2166136261L,
+        wal: Array::with_capacity(65536),
+      }
+      let fstate = Mutex::new(move fs)
       return wire::serve(w, io, g, port, args[4], fn(group, l, c, _id) {
-        io.start(group, fn() { run_follower(io, l, c, crc_tab) })
+        io.start(group, fn() { run_follower(io, l, c, crc_tab, fstate) })
       })
     }
     if role != "leader" || args.length() != 7 { return Err(aio::IoError::Invalid) }
@@ -326,13 +458,15 @@ pub fn main(w : World) -> Int {
       last_idx: 0L, commit_idx: 0L, state_hash: 2166136261L,
       match_idx: [0L, 0L], f_head: [0, 0],
       f_q: [Array::with_capacity(128), Array::with_capacity(128)],
-      dead_followers: 0, wal: Array::with_capacity(65536), waiters: Map::new(),
+      dead: [false, false], dead_followers: 0, closing: false,
+      ctrl_head: [0, 0],
+      ctrl_q: [Array::with_capacity(8), Array::with_capacity(8)],
+      wal: Array::with_capacity(65536), waiters: Map::new(),
       ae_buf: wire::out(256),
     }
     let ld = Leader::{
       core: Mutex::new(move core),
       f_wake: ImmArray::from_array([Channel::new(1), Channel::new(1)]),
-      stat_ch: ImmArray::from_array([Channel::new(1), Channel::new(1)]),
       crc_tab: crc_tab,
     }
     io.start(g, fn() { follower_writer(io, ld, 0, c0) })?
