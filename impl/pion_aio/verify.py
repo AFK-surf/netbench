@@ -5,6 +5,7 @@ import asyncio
 import http.client
 import json
 import os
+import re
 import select
 import socket
 import struct
@@ -772,16 +773,17 @@ def verify_pubsub(runtime):
 
 
 def verify_pubsub_adversarial():
-    """Verify disconnected-subscriber tolerance, TCP fragmentation & CRLF, and clean QUIT."""
+    """Verify real RST sub disconnect, slow-sub full-queue QUIT exit, dead-peer no-PUBOK, frag/CRLF & QUIT."""
     with pubsub_cluster("pion_aio") as cports:
         with ExitStack() as stack:
-            sub_dead = stack.enter_context(socket.create_connection(("127.0.0.1", cports[0]), timeout=5))
+            sub_dead = socket.create_connection(("127.0.0.1", cports[0]), timeout=5)
+            sub_dead.settimeout(5)
+            f_dead = sub_dead.makefile("rb")
             sub_live = stack.enter_context(socket.create_connection(("127.0.0.1", cports[0]), timeout=5))
             sub_rem = stack.enter_context(socket.create_connection(("127.0.0.1", cports[1]), timeout=5))
             sub_frag = stack.enter_context(socket.create_connection(("127.0.0.1", cports[2]), timeout=5))
-            for s in (sub_dead, sub_live, sub_rem, sub_frag):
+            for s in (sub_live, sub_rem, sub_frag):
                 s.settimeout(5)
-            f_dead = stack.enter_context(sub_dead.makefile("rb"))
             f_live = stack.enter_context(sub_live.makefile("rb"))
             f_rem = stack.enter_context(sub_rem.makefile("rb"))
             f_frag = stack.enter_context(sub_frag.makefile("rb"))
@@ -792,9 +794,11 @@ def verify_pubsub_adversarial():
             check(f_live.readline(), b"SUBOK t0\n")
             check(f_rem.readline(), b"SUBOK t0\n")
 
-            # Disconnect sub_dead abruptly via RST before publishing.
+            # Disconnect sub_dead abruptly via REAL RST: close makefile wrapper first so the FD truly closes!
+            f_dead.close()
             sub_dead.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
             sub_dead.close()
+            check(sub_dead.fileno(), -1)
             time.sleep(0.05)
 
             # Publish on broker 0; live local sub and remote sub must both receive it.
@@ -822,7 +826,103 @@ def verify_pubsub_adversarial():
                 with socket.create_connection(("127.0.0.1", p), timeout=5) as qc, qc.makefile("rb") as qf:
                     qc.sendall(b"QUIT\n")
                     check(qf.readline(), b"BYE\n")
-    print("pion_aio pubsub_mesh disconnected-sub tolerance, fragmentation/CRLF & QUIT OK")
+
+    # P1-4: slow subscriber (never reads) fills >4096 channel while publisher stays online; QUIT must exit <= 3s rc=0.
+    c0, c1, c2, m0, m1, m2 = run_one.alloc_ports(6)
+    cports = [c0, c1, c2]
+    mports = [m0, m1, m2]
+    nodes = []
+    with tempfile.TemporaryDirectory(prefix="nb_ps_slow_") as tmp:
+        try:
+            for idx in range(3):
+                rf = Path(tmp) / f"broker{idx}.ready"
+                peers = [mports[(idx + 1) % 3], mports[(idx + 2) % 3]]
+                args = [str(idx), str(cports[idx]), str(mports[idx]), "2", str(rf), str(peers[0]), str(peers[1])]
+                nodes.append(run_one.spawn_node(f"broker{idx}", "pion_aio", "pubsub_mesh", args, 2, Path(tmp)))
+            for idx in range(3):
+                run_one.wait_file(Path(tmp) / f"broker{idx}.ready", procs=[(n, p) for n, p, *_ in nodes])
+            with ExitStack() as stack:
+                slow = stack.enter_context(socket.create_connection(("127.0.0.1", c0), timeout=5))
+                slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                slow.sendall(b"SUB slowt\n")
+                # Never read from slow! Wait briefly for broker to enqueue SUBOK.
+                time.sleep(0.05)
+                pub = stack.enter_context(socket.create_connection(("127.0.0.1", c0), timeout=5))
+                pub.settimeout(2)
+                payload = "X" * 200
+                # Fire enough PUBs to fill TCP recv buf + sub Channel(4096) and block publisher in io.put.
+                blob = "".join(f"PUB slowt {i} 0 1000 {payload}\n" for i in range(6000)).encode()
+                pub.setblocking(False)
+                sent = 0
+                t0 = time.monotonic()
+                while sent < len(blob) and time.monotonic() - t0 < 1.5:
+                    try:
+                        n = pub.send(blob[sent:sent + 65536])
+                        if n <= 0:
+                            break
+                        sent += n
+                    except BlockingIOError:
+                        break
+                time.sleep(0.05)
+                t_q = time.monotonic()
+                for p in cports:
+                    with socket.create_connection(("127.0.0.1", p), timeout=3) as qc, qc.makefile("rb") as qf:
+                        qc.sendall(b"QUIT\n")
+                        check(qf.readline(), b"BYE\n")
+                for _, proc, *_ in nodes:
+                    check(proc.wait(timeout=3.0), 0)
+                check(time.monotonic() - t_q < 3.0, True)
+        finally:
+            if any(p.poll() is None for _, p, *_ in nodes):
+                run_one.wait_and_rss(nodes, timeout=0)
+
+    # P1-5: dead outbound peer must NOT allow subsequent PUB to return PUBOK.
+    c0, c1, c2, m0, m1, m2 = run_one.alloc_ports(6)
+    cports = [c0, c1, c2]
+    mports = [m0, m1, m2]
+    nodes = []
+    with tempfile.TemporaryDirectory(prefix="nb_ps_peer_") as tmp:
+        try:
+            for idx in range(3):
+                rf = Path(tmp) / f"broker{idx}.ready"
+                peers = [mports[(idx + 1) % 3], mports[(idx + 2) % 3]]
+                args = [str(idx), str(cports[idx]), str(mports[idx]), "2", str(rf), str(peers[0]), str(peers[1])]
+                nodes.append(run_one.spawn_node(f"broker{idx}", "pion_aio", "pubsub_mesh", args, 2, Path(tmp)))
+            for idx in range(3):
+                run_one.wait_file(Path(tmp) / f"broker{idx}.ready", procs=[(n, p) for n, p, *_ in nodes])
+            with socket.create_connection(("127.0.0.1", c0), timeout=5) as pub, pub.makefile("rb") as pf:
+                pub.settimeout(3)
+                pub.sendall(b"PUB p0 1 0 1000 ok\n")
+                check(pf.readline(), b"PUBOK 1\n")
+                # Terminate broker1 so broker0's outbound peer link dies.
+                with socket.create_connection(("127.0.0.1", c1), timeout=3) as qc, qc.makefile("rb") as qf:
+                    qc.sendall(b"QUIT\n")
+                    check(qf.readline(), b"BYE\n")
+                check(nodes[1][1].wait(timeout=3), 0)
+                time.sleep(0.05)
+                # Keep publishing until broker0 detects broken peer0 write and stops ACKing PUBOK (must fail cleanly).
+                saw_fail = False
+                for i in range(2, 200):
+                    try:
+                        pub.sendall(f"PUB p0 {i} 0 1000 after\n".encode())
+                        line = pf.readline()
+                    except (BrokenPipeError, ConnectionResetError):
+                        saw_fail = True
+                        break
+                    if line == b"":
+                        saw_fail = True
+                        break
+                    check(line, f"PUBOK {i}\n".encode())
+                check(saw_fail, True)
+            for p in (c0, c2):
+                with socket.create_connection(("127.0.0.1", p), timeout=3) as qc, qc.makefile("rb") as qf:
+                    qc.sendall(b"QUIT\n")
+                    check(qf.readline(), b"BYE\n")
+            check([nodes[0][1].wait(timeout=3), nodes[2][1].wait(timeout=3)], [0, 0])
+        finally:
+            if any(p.poll() is None for _, p, *_ in nodes):
+                run_one.wait_and_rss(nodes, timeout=0)
+    print("pion_aio pubsub_mesh real-RST, slow-sub QUIT, dead-peer no-PUBOK, frag/CRLF & QUIT OK")
 
 
 @contextmanager
@@ -851,16 +951,21 @@ def raft_cluster(runtime):
                 run_one.wait_and_rss(nodes, timeout=0)
 
 
+RAFT_STAT_RE = re.compile(
+    r"^STATE (\d+) ([0-9a-f]{14}) f1=\[STATE (\d+) (\d+) ([0-9a-f]{14})\] f2=\[STATE (\d+) (\d+) ([0-9a-f]{14})\]$"
+)
+
+
 def parse_raft_stat(stat_line):
-    # STATE <ci> <sh14> f1=[STATE <li1> <ai1> <sh1>] f2=[STATE <li2> <ai2> <sh2>]
-    head, rest = stat_line.split(" f1=[", 1)
-    f1_s, f2_s = rest.split("] f2=[", 1)
-    f2_s = f2_s.rstrip("]")
-    hp = head.split()
-    f1p = f1_s.split()
-    f2p = f2_s.split()
-    check((hp[0], f1p[0], f2p[0]), ("STATE", "STATE", "STATE"))
-    return (int(hp[1]), hp[2]), (int(f1p[1]), int(f1p[2]), f1p[3]), (int(f2p[1]), int(f2p[2]), f2p[3])
+    m = RAFT_STAT_RE.fullmatch(stat_line.strip())
+    if not m:
+        raise AssertionError(f"invalid Raft STAT format: {stat_line!r}")
+    ci, sh, li1, ai1, sh1, li2, ai2, sh2 = (
+        int(m.group(1)), m.group(2),
+        int(m.group(3)), int(m.group(4)), m.group(5),
+        int(m.group(6)), int(m.group(7)), m.group(8),
+    )
+    return (ci, sh), (li1, ai1, sh1), (li2, ai2, sh2)
 
 
 def verify_raft(runtime):
@@ -877,27 +982,61 @@ def verify_raft(runtime):
         return sh
 
 
+def verify_raft_determinism(runtimes):
+    """P2-6: 50 sequential Raft ops must match Python CRC32/FNV-1a identically across runtimes."""
+    ops = [f"k{i}=v{i * 7}" for i in range(1, 51)]
+    exp_crcs = [zlib.crc32(f"{i}:{op}".encode()) & 0xFFFFFFFF for i, op in enumerate(ops, 1)]
+    sh = 2166136261
+    for op in ops:
+        for b in op.encode():
+            sh = ((sh ^ b) * 16777619) & 0xFFFFFFFF
+    exp_sh = f"{sh:014x}"
+    for runtime in runtimes:
+        with raft_cluster(runtime) as p_lead:
+            with socket.create_connection(("127.0.0.1", p_lead), timeout=5) as s, s.makefile("rb") as f:
+                s.settimeout(5)
+                for i, op in enumerate(ops, 1):
+                    s.sendall(f"PROP {i} {op}\n".encode())
+                    check(f.readline(), f"COMMIT {i} {i} {exp_crcs[i - 1]:08x}\n".encode())
+                s.sendall(b"STAT\n")
+                stat = f.readline().decode().strip()
+                (ci, got_sh), (li1, ai1, sh1), (li2, ai2, sh2) = parse_raft_stat(stat)
+                check((ci, li1, ai1, li2, ai2), (50, 50, 50, 50, 50))
+                check((got_sh, sh1, sh2), (exp_sh, exp_sh, exp_sh))
+                s.sendall(b"QUIT\n")
+                check(f.readline(), b"BYE\n")
+    print(f"raft_log deterministic 50-op CRC32/FNV-1a match ({exp_sh}) across {runtimes} OK")
+
+
 def verify_raft_adversarial():
-    """Verify follower NACK on wrong prev_index, exact CRC32/FNV hash, fragmentation/CRLF, and QUIT."""
+    """Verify P1-1 (jump/dup NACK), P2-4 (flush before bad line), P2-3 (reconnect state), P1-2 (dead followers), P1-3 (concurrent STAT)."""
+    # 1. Follower: P1-1 jump & dup, P2-4 flush-before-continue, P2-3 reconnect persistence, frag/CRLF, QUIT.
     with tempfile.TemporaryDirectory(prefix="nb_rf_adv_") as tmp:
         fport, = run_one.alloc_ports(1)
         fready = Path(tmp) / "f.ready"
         fnode = run_one.spawn_node("follower", "pion_aio", "raft_log", ["follower", str(fport), "1", str(fready)], 1, Path(tmp))
         try:
             run_one.wait_file(fready, procs=[fnode[:2]])
+            crc1 = zlib.crc32(b"1:op_one") & 0xFFFFFFFF
+            crc2 = zlib.crc32(b"2:op two") & 0xFFFFFFFF
+            sh = 2166136261
+            for b in b"op_one":
+                sh = ((sh ^ b) * 16777619) & 0xFFFFFFFF
+            for b in b"op two":
+                sh = ((sh ^ b) * 16777619) & 0xFFFFFFFF
             with socket.create_connection(("127.0.0.1", fport), timeout=5) as s, s.makefile("rb") as f:
                 s.settimeout(5)
-                crc1 = zlib.crc32(b"1:op_one") & 0xFFFFFFFF
-                crc2 = zlib.crc32(b"2:op two") & 0xFFFFFFFF
-                sh = 2166136261
-                for b in b"op_one":
-                    sh = ((sh ^ b) * 16777619) & 0xFFFFFFFF
-                for b in b"op two":
-                    sh = ((sh ^ b) * 16777619) & 0xFFFFFFFF
-                s.sendall(b"AE 1 1 0 0 op_one\n")
+                # P1-1: jump index with matching prev_index must NACK (not panic!).
+                s.sendall(b"AE 1 2 0 0 op_jump\n")
+                check(f.readline(), b"NACK 1 0\n")
+                # P2-4: valid AE followed immediately by malformed AE in same TCP packet must still flush ACK!
+                s.sendall(b"AE 1 1 0 0 op_one\nAE 1 2\n")
                 check(f.readline(), f"ACK 1 1 {crc1:08x}\n".encode())
                 # Wrong prev_index must yield NACK with current last_idx=1.
                 s.sendall(b"AE 1 3 5 0 op_bad\n")
+                check(f.readline(), b"NACK 1 1\n")
+                # P1-1: duplicate/out-of-order idx=2 prev=2 must NACK and not corrupt state.
+                s.sendall(b"AE 1 2 2 2 op_dup\n")
                 check(f.readline(), b"NACK 1 1\n")
                 # Fragmented CRLF AE with space in op payload.
                 for ch in (b"AE 1 2 ", b"1 2 op", b" two\r", b"\n"):
@@ -909,12 +1048,153 @@ def verify_raft_adversarial():
                     s.sendall(ch)
                     time.sleep(0.005)
                 check(f.readline(), f"STATE 2 2 {sh:014x}\n".encode())
+            # P2-3: reconnect on a fresh TCP conn — WAL/last_idx/state_hash must persist!
+            with socket.create_connection(("127.0.0.1", fport), timeout=5) as s, s.makefile("rb") as f:
+                s.settimeout(5)
+                s.sendall(b"SYNC 2\n")
+                check(f.readline(), f"STATE 2 2 {sh:014x}\n".encode())
                 s.sendall(b"QUIT\r\n")
                 check(f.readline(), b"BYE\n")
             check(fnode[1].wait(timeout=5), 0)
-            print("pion_aio raft_log NACK, CRC32/state_hash, fragmentation/CRLF & QUIT OK")
         finally:
             run_one.wait_and_rss([fnode], timeout=0.1)
+
+    # 2. Leader P1-2: both followers EOF -> new PROP returns immediate EOF (must NOT hang).
+    with tempfile.TemporaryDirectory(prefix="nb_rf_dead_") as tmp, ExitStack() as stack:
+        l1 = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
+        l2 = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
+        l1.settimeout(3); l2.settimeout(3)
+        lport, = run_one.alloc_ports(1)
+        lready = Path(tmp) / "l.ready"
+        lnode = run_one.spawn_node("leader", "pion_aio", "raft_log",
+                                   ["leader", str(lport), "2", str(lready), str(l1.getsockname()[1]), str(l2.getsockname()[1])], 2, Path(tmp))
+        try:
+            run_one.wait_file(lready, procs=[lnode[:2]])
+            c1, _ = l1.accept()
+            c2, _ = l2.accept()
+            c1.close(); c2.close()
+            time.sleep(0.05)
+            with socket.create_connection(("127.0.0.1", lport), timeout=3) as s:
+                s.settimeout(3)
+                s.sendall(b"PROP 1 after_dead\n")
+                check(s.recv(1), b"")
+            with socket.create_connection(("127.0.0.1", lport), timeout=3) as qs, qs.makefile("rb") as qf:
+                qs.sendall(b"QUIT\n")
+                check(qf.readline(), b"BYE\n")
+            check(lnode[1].wait(timeout=3), 0)
+        finally:
+            run_one.wait_and_rss([lnode], timeout=0.1)
+
+    # 3. Leader P1-3: 2 concurrent STATs with f2 replying twice BEFORE f1 replies twice.
+    with tempfile.TemporaryDirectory(prefix="nb_rf_stat_") as tmp, ExitStack() as stack:
+        l1 = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
+        l2 = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
+        l1.settimeout(3); l2.settimeout(3)
+        lport, = run_one.alloc_ports(1)
+        lready = Path(tmp) / "l.ready"
+        lnode = run_one.spawn_node("leader", "pion_aio", "raft_log",
+                                   ["leader", str(lport), "2", str(lready), str(l1.getsockname()[1]), str(l2.getsockname()[1])], 2, Path(tmp))
+        try:
+            run_one.wait_file(lready, procs=[lnode[:2]])
+            c1 = stack.enter_context(l1.accept()[0])
+            c2 = stack.enter_context(l2.accept()[0])
+            c1.settimeout(3); c2.settimeout(3)
+            f1 = stack.enter_context(c1.makefile("rb"))
+            f2 = stack.enter_context(c2.makefile("rb"))
+            s1 = stack.enter_context(socket.create_connection(("127.0.0.1", lport), timeout=3))
+            s2 = stack.enter_context(socket.create_connection(("127.0.0.1", lport), timeout=3))
+            s1.settimeout(3); s2.settimeout(3)
+            f1_r = stack.enter_context(s1.makefile("rb"))
+            f2_r = stack.enter_context(s2.makefile("rb"))
+            s1.sendall(b"STAT\n")
+            s2.sendall(b"STAT\n")
+            check(f2.readline(), b"SYNC 0\n")
+            check(f2.readline(), b"SYNC 0\n")
+            # f2 replies twice BEFORE f1 replies at all!
+            c2.sendall(b"STATE 0 0 000000811c9dc5\nSTATE 0 0 000000811c9dc5\n")
+            time.sleep(0.05)
+            check(f1.readline(), b"SYNC 0\n")
+            check(f1.readline(), b"SYNC 0\n")
+            c1.sendall(b"STATE 0 0 000000811c9dc5\nSTATE 0 0 000000811c9dc5\n")
+            r1 = f1_r.readline().decode().strip()
+            r2 = f2_r.readline().decode().strip()
+            for r in (r1, r2):
+                check(parse_raft_stat(r), ((0, "000000811c9dc5"), (0, 0, "000000811c9dc5"), (0, 0, "000000811c9dc5")))
+            # QUIT waits for both BYEs cleanly.
+            with socket.create_connection(("127.0.0.1", lport), timeout=3) as qs, qs.makefile("rb") as qf:
+                qs.sendall(b"QUIT\n")
+                check(f1.readline(), b"QUIT\n")
+                check(f2.readline(), b"QUIT\n")
+                c1.sendall(b"BYE\n")
+                c2.sendall(b"BYE\n")
+                check(qf.readline(), b"BYE\n")
+            check(lnode[1].wait(timeout=3), 0)
+        finally:
+            run_one.wait_and_rss([lnode], timeout=0.1)
+    print("pion_aio raft_log P1-1/P1-2/P1-3/P2-3/P2-4 adversarial checks OK")
+
+
+def verify_daily_charts_validation():
+    """Verify scripts/gen_daily_charts.py validation rules across 6->6, 6->7, 7->7 and error cases."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("gen_daily_charts", ROOT / "scripts/gen_daily_charts.py")
+    gdc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gdc)
+
+    def make_ds(runtimes, rounds=3, val=100.0, errs=0):
+        a, b, ha, hb = {}, {}, {}, {}
+        for sc, tk, pk, *_ in gdc.OVERVIEW_SCENARIOS:
+            for rt in runtimes:
+                a[(sc, rt)] = {tk: val, pk: 1000.0, "total_rss_mb": 10.0, "cluster_boot_ms": 20.0, "round_n": rounds}
+                b[(sc, rt)] = {tk: val, pk: 1000.0, "total_rss_mb": 10.0, "cluster_boot_ms": 20.0, "round_n": rounds}
+        for rt in runtimes:
+            ha[rt] = {"qps": val, "fast_p50_us": 500.0, "fast_p99_us": 1000.0, "fast_p999_us": 2000.0, "heavy_p99_us": 3000.0, "total_rss_mb": 10.0, "cluster_boot_ms": 20.0, "round_n": rounds}
+            hb[rt] = dict(ha[rt])
+        return a, b, ha, hb
+
+    rts6 = [r for r in gdc.ALL_RUNTIMES if r != "pion_aio"]
+    rts7 = list(gdc.ALL_RUNTIMES)
+    c6 = make_ds(rts6)
+    c7 = make_ds(rts7)
+    # 6->6
+    res = gdc.validate_datasets(*c6, *c6)
+    check((len(res["runtimes"]), res["cur_has_pa"], res["pa_has_prev"]), (6, False, False))
+    # 6->7 Day-1 baseline
+    res = gdc.validate_datasets(*c7, *c6)
+    check((len(res["runtimes"]), res["cur_has_pa"], res["pa_has_prev"]), (7, True, False))
+    # 7->7
+    res = gdc.validate_datasets(*c7, *c7)
+    check((len(res["runtimes"]), res["cur_has_pa"], res["pa_has_prev"]), (7, True, True))
+    # Missing 1 cell in cur7 must raise ValueError (never silently drop back to 6rt!).
+    bad_c7 = make_ds(rts7)
+    del bad_c7[0][("raft_log", "pion_aio")]
+    try:
+        gdc.validate_datasets(*bad_c7, *c7)
+        raise AssertionError("expected ValueError for missing cur cell")
+    except ValueError:
+        pass
+    # Partial prev pion_aio (9/10) must raise ValueError.
+    bad_p7 = make_ds(rts7)
+    del bad_p7[2]["pion_aio"]
+    try:
+        gdc.validate_datasets(*c7, *bad_p7)
+        raise AssertionError("expected ValueError for partial prev pion_aio")
+    except ValueError:
+        pass
+    # Zero denominator in prev Go must raise ValueError.
+    bad_zero = make_ds(rts6)
+    bad_zero[0][("kv_cluster", "go")]["qps"] = 0.0
+    try:
+        gdc.validate_datasets(*c7, *bad_zero)
+        raise AssertionError("expected ValueError for zero Go denominator")
+    except ValueError:
+        pass
+    # Uneven rounds must report min_n != max_n.
+    uneven = make_ds(rts7, rounds=3)
+    uneven[0][("kv_cluster", "pion_aio")]["round_n"] = 2
+    res = gdc.validate_datasets(*uneven, *c6)
+    check((res["min_n"], res["max_n"]), (2, 3))
+    print("gen_daily_charts.py validation rules (6->6/6->7/7->7/missing/partial/zero/uneven) OK")
 
 
 if __name__ == "__main__":
@@ -930,8 +1210,10 @@ if __name__ == "__main__":
         verify_pubsub(runtime)
         verify_raft(runtime)
         verify_gateway(runtime, 0)
+    verify_raft_determinism(runtimes)
     verify_pubsub_adversarial()
     verify_raft_adversarial()
+    verify_daily_charts_validation()
     verify_pool_backend()
     verify_insched_env()
     for interval in (32768, 65536, 262144, 524288):

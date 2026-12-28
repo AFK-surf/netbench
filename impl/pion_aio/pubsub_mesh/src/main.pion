@@ -1,10 +1,13 @@
 import "aio"
 import "wire"
 
+val struct Sub { id : Int64; ch : Channel[String] }
+
 struct Broker {
-  topics : Mutex[Map[String, ImmArray[Channel[String]]]]
+  topics : Mutex[Map[String, ImmArray[Sub]]]
   sub_gen : AtomicInt
-  empty : ImmArray[Channel[String]]
+  next_sub_id : AtomicInt
+  empty : ImmArray[Sub]
   peer0 : Channel[String]
   peer1 : Channel[String]
   mesh_ln : aio::Listener
@@ -13,14 +16,13 @@ struct Broker {
 
 struct TopicCache {
   keys : Array[String]
-  vals : Array[ImmArray[Channel[String]]]
+  vals : Array[ImmArray[Sub]]
   mut gen : Int
 }
 
-fn new_cache() -> TopicCache {
+fn new_cache(empty : ImmArray[Sub]) -> TopicCache {
   let keys : Array[String] = Array::with_capacity(32)
-  let vals : Array[ImmArray[Channel[String]]] = Array::with_capacity(32)
-  let empty : ImmArray[Channel[String]] = ImmArray::from_array([])
+  let vals : Array[ImmArray[Sub]] = Array::with_capacity(32)
   for _ in 0..<32 {
     keys.push("")
     vals.push(empty)
@@ -28,26 +30,46 @@ fn new_cache() -> TopicCache {
   TopicCache::{ keys: keys, vals: vals, gen: -1 }
 }
 
-fn subscribe(b : Broker, topic : String, ch : Channel[String]) -> Unit {
+fn subscribe(b : Broker, topic : String, sub : Sub) -> Unit {
   b.topics.with_lock(fn(m) {
     let next = match m.get(topic) {
       Some(old) => {
-        let arr : Array[Channel[String]] = Array::with_capacity(old.length() + 1)
+        let arr : Array[Sub] = Array::with_capacity(old.length() + 1)
         for i in 0..<old.length() { arr.push(old[i]) }
-        arr.push(ch)
+        arr.push(sub)
         ImmArray::from_array(arr)
       }
-      None => ImmArray::from_array([ch])
+      None => ImmArray::from_array([sub])
     }
     m.set(topic, next)
   })
   let _ = b.sub_gen.fetch_add(1)
 }
 
-fn lookup_topic(b : Broker, cache : TopicCache, buf : Bytes, lo : Int, hi : Int) -> ImmArray[Channel[String]] {
+fn unsubscribe_all(b : Broker, sub_id : Int64, sub_topics : Array[String]) -> Unit {
+  if sub_topics.length() == 0 { return }
+  b.topics.with_lock(fn(m) {
+    for ti in 0..<sub_topics.length() {
+      let topic = sub_topics[ti]
+      if m.get(topic) is Some(old) {
+        let next : Array[Sub] = Array::with_capacity(old.length())
+        let mut changed = false
+        for i in 0..<old.length() {
+          if old[i].id == sub_id { changed = true } else { next.push(old[i]) }
+        }
+        if changed {
+          if next.length() == 0 { m.remove(topic) } else { m.set(topic, ImmArray::from_array(next)) }
+        }
+      }
+    }
+  })
+  let _ = b.sub_gen.fetch_add(1)
+}
+
+fn lookup_topic(b : Broker, cache : TopicCache, buf : Bytes, lo : Int, hi : Int) -> ImmArray[Sub] {
   let g = b.sub_gen.load()
   if g != cache.gen {
-    for i in 0..<32 { cache.keys[i] = "" }
+    for i in 0..<32 { cache.keys[i] = ""; cache.vals[i] = b.empty }
     cache.gen = g
   }
   let slot = (wire::fnv32_bytes(buf, lo, hi) & 31L).to_int()
@@ -67,19 +89,20 @@ fn lookup_topic(b : Broker, cache : TopicCache, buf : Bytes, lo : Int, hi : Int)
   subs
 }
 
-fn put_fast(io : aio::Io, ch : Channel[String], msg : String) -> Bool {
+fn put_fast(io : aio::Io, ch : Channel[String], msg : String) -> Result[Bool, aio::IoError] {
   match ch.try_send(msg) {
-    Ok(sent) => sent
-    Err(_) => io.put(ch, msg) is Ok(true)
+    Ok(sent) => Ok(sent)
+    Err(_) => io.put(ch, msg)
   }
 }
 
-fn deliver_local(io : aio::Io, b : Broker, cache : TopicCache, buf : Bytes, lo : Int, hi : Int, msg : String) -> Unit {
+fn deliver_local(io : aio::Io, b : Broker, cache : TopicCache, buf : Bytes, lo : Int, hi : Int, msg : String) -> Result[Unit, aio::IoError] {
   let subs = lookup_topic(b, cache, buf, lo, hi)
   for i in 0..<subs.length() {
-    // Closed subscriber channel returns Ok(false) immediately; never block other subscribers.
-    let _ = put_fast(io, subs[i], msg)
+    // Closed subscriber returns Ok(false) immediately; propagate Err(Cancelled) so QUIT exits cleanly.
+    let _ = put_fast(io, subs[i].ch, msg)?
   }
+  Ok(())
 }
 
 fn build_prefixed(tmp : wire::Out, p0 : Byte, p1 : Byte, p2 : Byte, buf : Bytes, lo : Int, hi : Int) -> String {
@@ -144,36 +167,38 @@ fn dial_retry(io : aio::Io, port : Int) -> Result[aio::Conn, aio::IoError] {
 fn mesh_conn(io : aio::Io, c : aio::Conn, b : Broker) -> Unit {
   let r = wire::reader(io, c, capacity=65536)
   let tmp = wire::out(256)
-  let cache = new_cache()
+  let cache = new_cache(b.empty)
   while r.line_range() {
     let s1 = wire::find_sp(r.buf, r.lo, r.hi)
     if s1 <= r.lo || !wire::eq_str(r.buf, r.lo, s1, "FWD") { continue }
     let s2 = wire::find_sp(r.buf, s1 + 1, r.hi)
     if s2 <= s1 + 1 { continue }
     let msg = build_prefixed(tmp, b'M', b'S', b'G', r.buf, s1 + 1, r.hi)
-    deliver_local(io, b, cache, r.buf, s1 + 1, s2, msg)
+    if deliver_local(io, b, cache, r.buf, s1 + 1, s2, msg) is Err(_) { break }
   }
   io.close(c)
 }
 
 fn client_conn(io : aio::Io, c : aio::Conn, b : Broker) -> Unit {
+  let mut quit_now = false
+  let mut sub_id = 0L
+  let sub_topics : Array[String] = []
   let _ = io.group(fn(cg) {
     let r = wire::reader(io, c, capacity=16384)
     let o = wire::out(4096)
     let tmp = wire::out(256)
-    let cache = new_cache()
+    let cache = new_cache(b.empty)
     let mut sub_opt : Option[Channel[String]] = None
     while r.line_range() {
       if wire::eq_str(r.buf, r.lo, r.hi, "QUIT") {
+        quit_now = true
         if sub_opt is Some(sch) {
+          let _ = sch.try_send("BYE\n")
           sch.close()
         } else {
           o.str("BYE\n")
           let _ = o.flush(io, c)
         }
-        io.close_listener(b.client_ln)
-        io.close_listener(b.mesh_ln)
-        io.close(c)
         return
       }
       let s1 = wire::find_sp(r.buf, r.lo, r.hi)
@@ -188,17 +213,19 @@ fn client_conn(io : aio::Io, c : aio::Conn, b : Broker) -> Unit {
         let sch = match sub_opt {
           Some(ch) => ch
           None => {
+            if o.len > 0 && !o.flush(io, c) { break }
             let ch : Channel[String] = Channel::new(4096)
+            sub_id = b.next_sub_id.fetch_add(1).to_int64() + 1L
             if io.start(cg, fn() { writer_loop(io, c, ch) }) is Err(_) {
               ch.close()
-              io.close(c)
               return
             }
             sub_opt = Some(ch)
             ch
           }
         }
-        subscribe(b, topic, sch)
+        subscribe(b, topic, Sub::{ id: sub_id, ch: sch })
+        sub_topics.push(topic)
         if !(io.put(sch, "SUBOK " + topic + "\n") is Ok(true)) {
           break
         }
@@ -209,17 +236,22 @@ fn client_conn(io : aio::Io, c : aio::Conn, b : Broker) -> Unit {
         let s3 = if s2 > s1 + 1 { wire::find_sp(r.buf, s2 + 1, r.hi) } else { -1 }
         if s2 <= s1 + 1 || s3 <= s2 + 1 { break }
         let msg = build_prefixed(tmp, b'M', b'S', b'G', r.buf, s1 + 1, r.hi)
-        deliver_local(io, b, cache, r.buf, s1 + 1, s2, msg)
+        if deliver_local(io, b, cache, r.buf, s1 + 1, s2, msg) is Err(_) { break }
         tmp.buf[0] = b'F'; tmp.buf[1] = b'W'; tmp.buf[2] = b'D'
         let fwd = tmp.buf.view(0, tmp.len).to_string()
-        let _ = put_fast(io, b.peer0, fwd)
-        let _ = put_fast(io, b.peer1, fwd)
+        match put_fast(io, b.peer0, fwd) {
+          Ok(true) => {}
+          _ => break
+        }
+        match put_fast(io, b.peer1, fwd) {
+          Ok(true) => {}
+          _ => break
+        }
         o.str("PUBOK ")
         o.bytes(r.buf, s2 + 1, s3)
         o.byte(b'\n')
         if (!r.has_line() || o.len >= 4096) && !o.flush(io, c) {
-          io.close(c)
-          return
+          break
         }
       } else {
         break
@@ -230,8 +262,13 @@ fn client_conn(io : aio::Io, c : aio::Conn, b : Broker) -> Unit {
     } else {
       let _ = o.flush(io, c)
     }
-    io.close(c)
   })
+  unsubscribe_all(b, sub_id, sub_topics)
+  if quit_now {
+    io.close_listener(b.client_ln)
+    io.close_listener(b.mesh_ln)
+  }
+  io.close(c)
 }
 
 pub fn main(w : World) -> Int {
@@ -254,10 +291,11 @@ pub fn main(w : World) -> Int {
     let client_ln = io.listen("127.0.0.1", client_port)?
     let peer0 : Channel[String] = Channel::new(16384)
     let peer1 : Channel[String] = Channel::new(16384)
-    let empty : ImmArray[Channel[String]] = ImmArray::from_array([])
+    let empty : ImmArray[Sub] = ImmArray::from_array([])
     let b = Broker::{
       topics: Mutex::new(Map::new()),
       sub_gen: AtomicInt::new(0),
+      next_sub_id: AtomicInt::new(0),
       empty: empty,
       peer0: peer0,
       peer1: peer1,
