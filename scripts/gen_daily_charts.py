@@ -45,17 +45,53 @@ RT_COLOR = {
 BIMODAL = {"raft_log": ("ops_per_s", 290000.0)}
 
 
-def load_med(path: Path, bimodal: bool = False):
+def _row_require_pos(r: dict, field: str, ctx: str) -> float:
+    val = r.get(field)
+    if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(val) or val <= 0:
+        raise ValueError(f"invalid raw field {ctx} field={field!r} value={val!r}")
+    return float(val)
+
+
+def _row_require_errors(r: dict, ctx: str) -> int:
+    errs = r.get("errors", 0)
+    if not isinstance(errs, int) or isinstance(errs, bool) or errs < 0:
+        raise ValueError(f"invalid errors field {ctx} value={errs!r}")
+    return errs
+
+
+SCENARIO_REQ_FIELDS = {
+    "kv_cluster": ("qps", "p99_us", "total_rss_mb", "cluster_boot_ms"),
+    "pubsub_mesh": ("deliveries_per_s", "remote_p99_us", "total_rss_mb", "cluster_boot_ms"),
+    "raft_log": ("ops_per_s", "p99_us", "total_rss_mb", "cluster_boot_ms"),
+    "gateway_mesh": ("qps", "fast_p99_us", "total_rss_mb", "cluster_boot_ms"),
+}
+HOL_REQ_FIELDS = ("qps", "fast_p50_us", "fast_p99_us", "fast_p999_us", "heavy_p99_us", "total_rss_mb", "cluster_boot_ms")
+
+
+def load_med(path: Path, expected_regime: str, bimodal: bool = False):
     by = defaultdict(list)
     errors = 0
     count = 0
-    for line in open(path, encoding="utf-8"):
+    for lineno, line in enumerate(open(path, encoding="utf-8"), 1):
         line = line.strip()
-        if line:
-            r = json.loads(line)
-            count += 1
-            errors += int(r.get("errors", 0))
-            by[(r["scenario"], r["runtime"])].append(r)
+        if not line:
+            continue
+        r = json.loads(line)
+        ctx = f"{path.name}:{lineno}"
+        sc = r.get("scenario")
+        rt = r.get("runtime")
+        reg = r.get("regime")
+        if sc not in SCENARIO_REQ_FIELDS:
+            raise ValueError(f"unexpected scenario {sc!r} in {ctx} (expected one of {sorted(SCENARIO_REQ_FIELDS)})")
+        if rt not in ALL_RUNTIMES:
+            raise ValueError(f"unexpected runtime {rt!r} in {ctx}")
+        if reg != expected_regime:
+            raise ValueError(f"regime mismatch in {ctx}: got {reg!r}, expected {expected_regime!r}")
+        for fld in SCENARIO_REQ_FIELDS[sc]:
+            _row_require_pos(r, fld, f"{ctx} {sc}/{rt}")
+        errors += _row_require_errors(r, ctx)
+        count += 1
+        by[(sc, rt)].append(r)
     med = {}
     for k, rows in by.items():
         agg = {}
@@ -76,17 +112,30 @@ def load_med(path: Path, bimodal: bool = False):
     return med, count, errors
 
 
-def load_hol_med(path: Path):
+def load_hol_med(path: Path, expected_regime: str):
     by = defaultdict(list)
     errors = 0
     count = 0
-    for line in open(path, encoding="utf-8"):
+    for lineno, line in enumerate(open(path, encoding="utf-8"), 1):
         line = line.strip()
-        if line:
-            r = json.loads(line)
-            count += 1
-            errors += int(r.get("errors", 0))
-            by[r["runtime"]].append(r)
+        if not line:
+            continue
+        r = json.loads(line)
+        ctx = f"{path.name}:{lineno}"
+        sc = r.get("scenario")
+        rt = r.get("runtime")
+        reg = r.get("regime")
+        if sc != "gateway_mesh_hol":
+            raise ValueError(f"unexpected HoL scenario {sc!r} in {ctx} (expected 'gateway_mesh_hol')")
+        if rt not in ALL_RUNTIMES:
+            raise ValueError(f"unexpected runtime {rt!r} in {ctx}")
+        if reg != expected_regime:
+            raise ValueError(f"regime mismatch in {ctx}: got {reg!r}, expected {expected_regime!r}")
+        for fld in HOL_REQ_FIELDS:
+            _row_require_pos(r, fld, f"{ctx} gateway_mesh_hol/{rt}")
+        errors += _row_require_errors(r, ctx)
+        count += 1
+        by[rt].append(r)
     med = {}
     for rt, rows in by.items():
         agg = {}
@@ -126,13 +175,23 @@ DELTA_ITEMS = [
 ]
 
 
-def validate_datasets(cur_a, cur_b, hol_a, hol_b, prev_a, prev_b, phol_a, phol_b):
+def validate_datasets(cur_a, cur_b, hol_a, hol_b, prev_a, prev_b, phol_a, phol_b, aio_sha: str = ""):
     cur_has_pa = (
         any(rt == "pion_aio" for _, rt in cur_a)
         or any(rt == "pion_aio" for _, rt in cur_b)
         or "pion_aio" in hol_a
         or "pion_aio" in hol_b
     )
+    prev_has_any_pa = (
+        any(rt == "pion_aio" for _, rt in prev_a)
+        or any(rt == "pion_aio" for _, rt in prev_b)
+        or "pion_aio" in phol_a
+        or "pion_aio" in phol_b
+    )
+    if (prev_has_any_pa or aio_sha) and not cur_has_pa:
+        raise ValueError(
+            "current dataset is missing pion_aio even though previous dataset contains pion_aio or --aio-sha was provided"
+        )
     runtimes = list(ALL_RUNTIMES) if cur_has_pa else [r for r in ALL_RUNTIMES if r != "pion_aio"]
 
     round_counts = []
@@ -280,6 +339,7 @@ def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total
     rt_word = {6: "六运行时", 7: "七运行时"}.get(n_rt, f"{n_rt} 运行时")
     canvas_h = 678 + max(0, n_rt - 6) * 44
     min_n, max_n = audit["min_n"], audit["max_n"]
+    denom_runs = total_runs if min_n == max_n else n_rt * 10 * max_n
     round_lbl = f"全部 {min_n} 轮" if min_n == max_n else f"轮次不齐（{min_n}–{max_n} 轮）"
 
     # Count #1 winners across all 10 cells
@@ -422,7 +482,7 @@ def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total
 </style></head><body>
   <div class="hdr">
     <div>
-      <h1>AFK-surf/netbench 每日全量实测（{args.date}）：{rt_word}双模式对比（{total_runs}/{total_runs} 轮 · {total_errs} 错误）</h1>
+      <h1>AFK-surf/netbench 每日全量实测（{args.date}）：{rt_word}双模式对比（{total_runs}/{denom_runs} 轮 · {total_errs} 错误）</h1>
       <div class="subtitle">OTP {host_info['otp_v']} BEAM · beamc {args.beamc_sha} · Go 1.24 · Pion {args.pion_sha}{aio_sub} · Node {host_info['node_v']} · Bun {host_info['bun_v']} · 压测机 {args.host}</div>
     </div>
     <div class="hdr-r">
@@ -722,17 +782,17 @@ def main():
     ap.add_argument("--out-delta", required=True)
     args = ap.parse_args()
 
-    cur_a, ca_n, ca_e = load_med(Path(args.cur_norm), bimodal=True)
-    hol_a, ha_n, ha_e = load_hol_med(Path(args.cur_norm_hol))
-    cur_b, cb_n, cb_e = load_med(Path(args.cur_over))
-    hol_b, hb_n, hb_e = load_hol_med(Path(args.cur_over_hol))
+    cur_a, ca_n, ca_e = load_med(Path(args.cur_norm), "normal", bimodal=True)
+    hol_a, ha_n, ha_e = load_hol_med(Path(args.cur_norm_hol), "normal")
+    cur_b, cb_n, cb_e = load_med(Path(args.cur_over), "oversub4c")
+    hol_b, hb_n, hb_e = load_hol_med(Path(args.cur_over_hol), "oversub4c")
 
-    prev_a, _, _ = load_med(Path(args.prev_norm), bimodal=True)
-    phol_a, _, _ = load_hol_med(Path(args.prev_norm_hol))
-    prev_b, _, _ = load_med(Path(args.prev_over))
-    phol_b, _, _ = load_hol_med(Path(args.prev_over_hol))
+    prev_a, _, _ = load_med(Path(args.prev_norm), "normal", bimodal=True)
+    phol_a, _, _ = load_hol_med(Path(args.prev_norm_hol), "normal")
+    prev_b, _, _ = load_med(Path(args.prev_over), "oversub4c")
+    phol_b, _, _ = load_hol_med(Path(args.prev_over_hol), "oversub4c")
 
-    audit = validate_datasets(cur_a, cur_b, hol_a, hol_b, prev_a, prev_b, phol_a, phol_b)
+    audit = validate_datasets(cur_a, cur_b, hol_a, hol_b, prev_a, prev_b, phol_a, phol_b, aio_sha=args.aio_sha)
     host_info = parse_host_log(Path(args.host_log))
     total_runs = ca_n + ha_n + cb_n + hb_n
     total_errs = ca_e + ha_e + cb_e + hb_e

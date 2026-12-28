@@ -307,12 +307,19 @@ fn follower_reader(io : aio::Io, ld : Leader, fid : Int, conn : aio::Conn) -> Un
   io.close(conn)
 }
 
-fn wait_bye_bounded(io : aio::Io, ch : Channel[String]) -> Unit {
+fn wait_byes_bounded(io : aio::Io, c0 : Channel[String], l0 : Bool, c1 : Channel[String], l1 : Bool) -> Unit {
+  if !l0 && !l1 { return }
   let _ = io.group(fn(tg) {
     let _ = io.start(tg, fn() {
-      if io.sleep(2000L) is Ok(_) { ch.close() }
+      if io.sleep(2000L) is Ok(_) {
+        c0.close()
+        c1.close()
+      }
     })
-    let _ = io.take(ch)
+    let _ = io.group(fn(wg) {
+      if l0 { let _ = io.start(wg, fn() { let _ = io.take(c0) }) }
+      if l1 { let _ = io.start(wg, fn() { let _ = io.take(c1) }) }
+    })
     io.cancel_group(tg)
   })
 }
@@ -388,8 +395,20 @@ fn leader_client(io : aio::Io, l : aio::Listener, c : aio::Conn, ld : Leader) ->
       })
       if !ok { c0.close(); c1.close(); break }
       wake_if_needed(ld, w0, w1)
-      let s0 = if l0 { match io.take(c0) { Ok(Some(s)) => s; _ => "" } } else { "" }
-      let s1 = if l1 { match io.take(c1) { Ok(Some(s)) => s; _ => "" } } else { "" }
+      let s0 = if l0 {
+        match io.take(c0) {
+          Ok(Some(s)) => s
+          Ok(None) => ""
+          Err(_) => { c0.close(); c1.close(); break }
+        }
+      } else { "" }
+      let s1 = if l1 {
+        match io.take(c1) {
+          Ok(Some(s)) => s
+          Ok(None) => ""
+          Err(_) => { c0.close(); c1.close(); break }
+        }
+      } else { "" }
       c0.close(); c1.close()
       o.reset(); o.str("STATE "); o.int(ci); o.byte(b' '); o.hex(sh, 14)
       o.str(" f1=["); o.str(s0); o.str("] f2=["); o.str(s1); o.str("]\n")
@@ -418,8 +437,7 @@ fn leader_client(io : aio::Io, l : aio::Listener, c : aio::Conn, ld : Leader) ->
         (w0, w1, l0, l1)
       })
       wake_if_needed(ld, w0, w1)
-      if l0 { wait_bye_bounded(io, c0) }
-      if l1 { wait_bye_bounded(io, c1) }
+      wait_byes_bounded(io, c0, l0, c1, l1)
       c0.close(); c1.close()
       o.reset(); o.str("BYE\n"); let _ = o.flush(io, c)
       ld.f_wake[0].close(); ld.f_wake[1].close()

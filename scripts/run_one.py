@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -29,6 +30,26 @@ VALID_REGIMES = ("normal", "oversub4c")
 OVERSUB_CLUSTER_CPUSET = "0-3"
 OVERSUB_HARNESS_CPUSET = "4-7"
 OVERSUB_BURNERS = 4
+
+RAFT_STAT_RE = re.compile(
+    r"^STATE (\d+) ([0-9a-f]{14}) f1=\[STATE (\d+) (\d+) ([0-9a-f]{14})\] f2=\[STATE (\d+) (\d+) ([0-9a-f]{14})\]$"
+)
+
+
+def validate_raft_stat(stat_line: str, expected_idx: int):
+    m = RAFT_STAT_RE.fullmatch(str(stat_line).strip())
+    if not m:
+        raise ValueError(f"invalid Raft STAT format: {stat_line!r}")
+    ci, sh, li1, ai1, sh1, li2, ai2, sh2 = (
+        int(m.group(1)), m.group(2),
+        int(m.group(3)), int(m.group(4)), m.group(5),
+        int(m.group(6)), int(m.group(7)), m.group(8),
+    )
+    if (ci, li1, ai1, li2, ai2) != (expected_idx,) * 5:
+        raise ValueError(f"Raft index mismatch (expected {expected_idx}): {stat_line!r}")
+    if sh1 != sh or sh2 != sh:
+        raise ValueError(f"Raft state_hash mismatch: {stat_line!r}")
+    return (ci, sh), (li1, ai1, sh1), (li2, ai2, sh2)
 
 
 def alloc_ports(n: int) -> list[int]:
@@ -443,6 +464,9 @@ def run_scenario(scenario: str, runtime: str, workers: int = 4, quick: bool = Fa
                         field: getattr(after, field) - getattr(before, field)
                         for field in ("ru_utime", "ru_stime", "ru_nvcsw", "ru_nivcsw")
                     }
+                if scenario == "raft_log" and data["errors"] == 0:
+                    expected_idx = (1000 + 6000) if quick else (5000 + 50000)
+                    validate_raft_stat(data.get("stat", ""), expected_idx)
                 if runtime == "pion_aio":
                     data["aio_check_every"] = aio_check_every
                     data["aio_nodes"] = backend_info
