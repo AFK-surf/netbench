@@ -1,3 +1,64 @@
+# Linux Pion Fibers on all four scenarios (7-runtime daily integration)
+
+**2026-12-28 · Slice 7 (`pubsub_mesh` + `raft_log` + 7-runtime daily suite wiring) · aio `9728de52` · Pion `0.2.1` (`ea02ee82`) · AMD Ryzen 7 7745HX (16 threads), Linux 6.12.122.** We implemented `impl/pion_aio/pubsub_mesh` and `impl/pion_aio/raft_log` on top of the untouched `impl/pion_aio/wire` crate and wired `pion_aio` as the 7th runtime into `impl/pion_aio/build_pion_aio.sh`, `scripts/run_one.py`, `scripts/run_all.sh`, `scripts/gen_daily_charts.py`, and `impl/pion_aio/verify.py`. All 54 alternating quiet-gated (`<30%` CPU) benchmark runs completed cleanly (`0` errors, all node exits `0`, all `io_uring_fds >= 1`, all `raft_log` 3-node state hashes verified via `run_one.validate_raft_stat`; `cpu_before_pct` `10.7%–29.6%`, median `21.0%`; `cpu_after_pct` `11.3%–31.3%`, median `21.4%`).
+
+**Slice 7 raw data:** [54 runs JSONL](raw/pion_aio_7rt/paired_bench.jsonl)
+
+## Paired benchmarks: `pubsub_mesh` & `raft_log` (`n=4` alternating rounds, median `[min..max]`)
+
+Host: **AMD Ryzen 7 7745HX (16 threads), Linux 6.12.122**, `4` workers/node. Rotation orders alternated across `r1..r4`: `(pion_aio, pion, go)`, `(go, pion_aio, pion)`, `(pion, go, pion_aio)`, `(pion_aio, go, pion)`. Percentages compare ratios of medians. `CPU s` is summed `ru_utime + ru_stime` across cluster nodes; `RSS MiB` is median `total_rss_mb`.
+
+| Scenario / regime | Variant | Throughput med `[min..max]` | vs `pion` | vs `go` | P50 / P99 (ms) | CPU s | RSS MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `pubsub_mesh` `normal` | **`pion_aio`** | **2,151,131.6** `[1.65M..2.82M]` | **−19.3%** | −4.1% | 2.19 / 17.41 (`rem`) | **0.974** | 37.41 |
+| `pubsub_mesh` `normal` | `pion` | 2,666,929.3 `[2.55M..2.77M]` | — | +18.9% | 1.99 / 16.07 (`rem`) | 1.083 | **13.39** |
+| `pubsub_mesh` `normal` | `go` | 2,243,038.7 `[2.11M..2.89M]` | −15.9% | — | 2.75 / 18.63 (`rem`) | 1.254 | 149.76 |
+| `raft_log` `normal` | **`pion_aio`** | **185,590.4** `[157.1k..216.6k]` | −6.1% | **+30.3%** | 0.27 / 1.95 | **0.861** | 28.39 |
+| `raft_log` `normal` | `pion` | 197,556.8 `[171.4k..234.0k]` | — | +38.7% | 0.26 / **1.44** | 1.588 | **26.57** |
+| `raft_log` `normal` | `go` | 142,385.0 `[121.6k..159.8k]` | −27.9% | — | 0.35 / 2.65 | 1.791 | 53.40 |
+| `pubsub_mesh` `oversub4c` | **`pion_aio`** | **952,442.2** `[832.0k..1.13M]` | **+1.5%** | **+10.7%** | 4.47 / 28.12 (`rem`) | 0.860 | 38.84 |
+| `pubsub_mesh` `oversub4c` | `pion` | 938,138.1 `[876.5k..1.18M]` | — | +9.0% | 4.70 / 27.53 (`rem`) | **0.793** | **15.13** |
+| `pubsub_mesh` `oversub4c` | `go` | 860,609.1 `[763.5k..893.9k]` | −8.3% | — | 5.97 / 60.88 (`rem`) | 1.227 | 163.76 |
+| `raft_log` `oversub4c` | **`pion_aio`** | **89,684.9** `[80.4k..117.0k]` | **+31.2%** | **+114.4%** | 0.43 / **5.22** | **0.644** | 30.63 |
+| `raft_log` `oversub4c` | `pion` | 68,366.1 `[61.4k..75.0k]` | — | +63.4% | 0.48 / 7.22 | 1.260 | **27.28** |
+| `raft_log` `oversub4c` | `go` | 41,838.8 `[38.1k..45.5k]` | −38.8% | — | 0.96 / 8.93 | 1.448 | 53.82 |
+
+Key observations (reported without omissions):
+* **`raft_log`**: wins decisively under `oversub4c` (**+31.2%** throughput, **−27.7%** P99, **−48.9%** CPU vs hand-written `pion`; **+114.4%** throughput, **−41.5%** P99, **−43.1%** RSS vs `go`) and stays close under `normal` (**−6.1%** throughput, **+35.7%** P99, **−45.8%** CPU vs `pion`; **+30.3%** throughput, **−26.4%** P99, **−46.8%** RSS vs `go`).
+* **`pubsub_mesh`**: matches/beats both baselines under `oversub4c` (**+1.5%** vs `pion`, **+10.7%** and **−53.8%** `remP99` vs `go`, **−76.3%** RSS vs `go`). Under `normal`, `pion_aio` is **−19.3%** vs `pion` (`−4.1%` vs `go`, `−6.5%` `remP99`, `−75.0%` RSS vs `go`) with wider round-to-round spread (`r1: 2,822,661`, `r2: 2,120,607`, `r3: 2,181,656`, `r4: 1,645,996` vs `pion`'s `2.55M–2.77M`). Total RSS is **37.41 / 38.84 MiB** (**+179.4% / +156.6%** vs `pion`'s `13.39 / 15.13 MiB`, **−75.0% / −76.3%** vs `go`). We kept the reviewed `.pion` binaries untouched for this PR to land the 7-runtime daily suite cleanly; tuning `pubsub_mesh` `normal` variance and RSS is left for a focused follow-up PR.
+
+## `pion_aio` remaining 6-cell smoke (`n=1`, same host, `<30%` CPU)
+
+All 10/10 `pion_aio` cells (`5` scenarios × `normal` / `oversub4c`) completed with `errors=0`, clean exits (`0`), and `io_uring_fds >= 1`.
+
+| Scenario / regime | Throughput | Latency | RSS MiB | Boot ms | CPU before→after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `kv_cluster` `normal` | 295,267.4 req/s | P99 13.72 ms | 15.07 | 23.7 | 19.8%→21.9% |
+| `gateway_mesh` `normal` | 154,169.0 req/s | fast P99 3.53 ms | 12.42 | 21.9 | 20.4%→28.0% |
+| `gateway_mesh_hol` `normal` | 40,228.1 req/s | fast P50/99/999 2.41/11.24/13.90 ms, heavy P99 12.74 ms | 12.11 | 22.8 | 29.2%→26.1% |
+| `kv_cluster` `oversub4c` | 98,564.9 req/s | P99 9.33 ms | 16.25 | 23.3 | 29.6%→20.4% |
+| `gateway_mesh` `oversub4c` | 45,485.2 req/s | fast P99 9.73 ms | 12.94 | 33.2 | 20.5%→29.6% |
+| `gateway_mesh_hol` `oversub4c` | 14,521.5 req/s | fast P50/99/999 6.79/27.29/32.42 ms, heavy P99 38.81 ms | 12.88 | 23.4 | 18.1%→16.9% |
+
+## Slice 7 code size, stripped binaries & SHA-256 (`ea02ee82` + `aio 9728de52`)
+
+Effective LOC excludes blank lines and `//` or `#` comment-only lines.
+
+| Package | `pion_aio` eff / phys | Hand-written `pion` eff / phys | `go` eff / phys | `pion_aio` built / stripped | `pion` stripped | `go` stripped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `kv_cluster` | 151 / 162 (+`wire`) | 876 (total) | 374 (total) | 229,312 / **197,792 B** | 65,520 B | 2,181,216 B |
+| `pubsub_mesh` | **344 / 362** (+`wire`) | 882 / 934 | 205 / 224 | 233,664 / **201,888 B** | 65,536 B | 2,145,248 B |
+| `raft_log` | **475 / 498** (+`wire`) | 1,050 / 1,105 | 285 / 307 | 230,504 / **197,792 B** | 65,528 B | 2,169,504 B |
+| `gateway_mesh` | 351 / 383 (+`wire`) | 833 (total) | 340 (total) | 267,896 / **230,808 B** | 90,440 B | 2,545,664 B |
+
+Shared `impl/pion_aio/wire`: `wire.pion` `244 / 279`, `rpc.pion` `133 / 151` (unchanged). Benchmark binary SHA-256s (exact match to `docs/raw/pion_aio_7rt/paired_bench.jsonl`):
+* `impl/pion_aio/bin/kv_cluster`: `d3067067617dc70ebc9804735255ec0e5cd6baeaf9fedb0e8ce0ebdc8a6a6ced`
+* `impl/pion_aio/bin/pubsub_mesh`: `cdb351a40a8e8c86ce3f3ccc75ea9cc705a8a3897758292bb8ba79e344f5cf53`
+* `impl/pion_aio/bin/raft_log`: `e39391124be68c52c296fe803835b20624588204f495b2dfa0bc7891244d74c0`
+* `impl/pion_aio/bin/gateway_mesh`: `558a01801535cceff58ad76574d06949f04bffb634f733744fd89d02b23dcef7`
+
+---
+
 # Linux Pion Fibers on KV and gateway
 
 **2026-12-27 · compute-isolated `pool` default backend + reproducible scripts · aio `9728de52` · Pion `0.2.1` (`49b75114`) · 16-thread host + `taskset -c 0-3`.** We switched the `pion_aio` `gateway_mesh` `backend` default path (`check_every == 0` and `PION_AIO_IN_SCHED != 1`) to a **compute-isolated worker pool** (`1` `aio::Fibers` I/O thread + `workers` OS compute threads + a shared bounded `Channel` of capacity `4096`), dispatching **every `WORK` request blindly** (regardless of `kind` or `iters`) onto the compute pool while preserving the legacy in-scheduler path (`cores=workers`) behind `PION_AIO_IN_SCHED=1` or `check_every > 0` for direct comparison. We also checked in the sanitized collector (`bench_final.py`), offline summarizer (`summarize_final.py`, with exact-enumeration 95% paired bootstrap CIs and raw-KiB RSS summation), and seccomp-BPF `epoll` wrapper (`no_uring.c`). Both Pion implementations use the official Pion `v0.2.1` release (`49b75114`). This comparison is separate from the six-runtime daily suite (`a5f69ee`).
