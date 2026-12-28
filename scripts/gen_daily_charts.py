@@ -14,14 +14,15 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 
-RUNTIMES = ["beam", "beamc", "go", "pion", "node", "bun"]
-DELTA_RTS = ["beamc", "pion", "beam", "go"]
+ALL_RUNTIMES = ["beam", "beamc", "go", "pion", "pion_aio", "node", "bun"]
+ALL_DELTA_RTS = ["beamc", "pion", "pion_aio", "beam", "go"]
 
 RT_SHORT = {
     "beam": "BEAM",
     "beamc": "beamc",
     "go": "Go 1.24",
     "pion": "Pion",
+    "pion_aio": "Pion+aio",
     "node": "Node 24",
     "bun": "Bun 1.4",
 }
@@ -30,6 +31,7 @@ RT_COLOR = {
     "beamc": "#EA580C",
     "go": "#0284C7",
     "pion": "#059669",
+    "pion_aio": "#4F46E5",
     "node": "#65A30D",
     "bun": "#DB2777",
 }
@@ -180,19 +182,29 @@ def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total
         ("gateway_mesh", "qps", "fast_p99_us", "req/s", "4a. 混合负载网关", "快路径 P99"),
     ]
 
+    runtimes = [
+        rt for rt in ALL_RUNTIMES
+        if all((sc, rt) in cur_a for sc, *_ in scenarios)
+        and all((sc, rt) in cur_b for sc, *_ in scenarios)
+        and rt in hol_a and rt in hol_b
+    ]
+    n_rt = len(runtimes)
+    rt_word = {6: "六运行时", 7: "七运行时"}.get(n_rt, f"{n_rt} 运行时")
+    canvas_h = 678 + max(0, n_rt - 6) * 44
+
     # Count #1 winners across all 10 cells
     wins = defaultdict(int)
     for sc, tkey, _, _, _, _ in scenarios:
         for ds in (cur_a, cur_b):
-            best_rt = max(RUNTIMES, key=lambda r: ds[(sc, r)][tkey])
+            best_rt = max(runtimes, key=lambda r: ds[(sc, r)][tkey])
             wins[best_rt] += 1
     for hds in (hol_a, hol_b):
-        best_rt = max(RUNTIMES, key=lambda r: hds[r]["qps"])
+        best_rt = max(runtimes, key=lambda r: hds[r]["qps"])
         wins[best_rt] += 1
 
     # Mean RSS and Cold Boot across all 5 scenarios
     rss_a, rss_b, boot_a = {}, {}, {}
-    for rt in RUNTIMES:
+    for rt in runtimes:
         vals_ra = [cur_a[(sc, rt)]["total_rss_mb"] for sc, *_ in scenarios] + [hol_a[rt]["total_rss_mb"]]
         vals_rb = [cur_b[(sc, rt)]["total_rss_mb"] for sc, *_ in scenarios] + [hol_b[rt]["total_rss_mb"]]
         vals_ba = [cur_a[(sc, rt)]["cluster_boot_ms"] for sc, *_ in scenarios] + [hol_a[rt]["cluster_boot_ms"]]
@@ -202,10 +214,10 @@ def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total
 
     top_cards = []
     for sc, tkey, pkey, unit, title, plbl in scenarios:
-        mx_a = max(cur_a[(sc, rt)][tkey] for rt in RUNTIMES)
-        mx_b = max(cur_b[(sc, rt)][tkey] for rt in RUNTIMES)
+        mx_a = max(cur_a[(sc, rt)][tkey] for rt in runtimes)
+        mx_b = max(cur_b[(sc, rt)][tkey] for rt in runtimes)
         ra, rb = [], []
-        for rt in RUNTIMES:
+        for rt in runtimes:
             ta, pa = cur_a[(sc, rt)][tkey], cur_a[(sc, rt)][pkey]
             tb, pb = cur_b[(sc, rt)][tkey], cur_b[(sc, rt)][pkey]
             ra.append(f"""
@@ -233,9 +245,9 @@ def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total
         """)
 
     def hol_block(hds):
-        mx = max(hds[rt]["qps"] for rt in RUNTIMES)
+        mx = max(hds[rt]["qps"] for rt in runtimes)
         out = []
-        for rt in RUNTIMES:
+        for rt in runtimes:
             d = hds[rt]
             fp50, fp99, fp999, hp99, qps = (
                 d["fast_p50_us"] / 1000.0,
@@ -254,13 +266,13 @@ def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total
         return "".join(out)
 
     # Dynamic 4b titles
-    ha_top = max(RUNTIMES, key=lambda r: hol_a[r]["qps"])
-    hb_top = max(RUNTIMES, key=lambda r: hol_b[r]["qps"])
+    ha_top = max(runtimes, key=lambda r: hol_a[r]["qps"])
+    hb_top = max(runtimes, key=lambda r: hol_b[r]["qps"])
     ha_bc_beam = hol_a["beamc"]["qps"] / hol_a["beam"]["qps"]
     hb_bc_beam = hol_b["beamc"]["qps"] / hol_b["beam"]["qps"]
 
     # Win summary
-    win_parts = [f"{RT_SHORT[rt]} {wins[rt]}/10" for rt in RUNTIMES if wins[rt] > 0]
+    win_parts = [f"{RT_SHORT[rt]} {wins[rt]}/10" for rt in runtimes if wins[rt] > 0]
     win_str = " · ".join(win_parts)
     bc_beats_beam = sum(
         1 for sc, tkey, *_ in scenarios for ds in (cur_a, cur_b) if ds[(sc, "beamc")][tkey] > ds[(sc, "beam")][tkey]
@@ -268,11 +280,17 @@ def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total
 
     # RSS + boot strip
     rss_cells = []
-    for rt in RUNTIMES:
+    for rt in runtimes:
         rss_cells.append(
             f'<div class="mchip"><i class="dot" style="background:{RT_COLOR[rt]}"></i><b>{RT_SHORT[rt]}</b> '
-            f'RSS <b>{rss_a[rt]:.1f}/{rss_b[rt]:.1f} MB</b> <span class="m">· 冷启 {boot_a[rt]:.0f}ms</span></div>'
+            f'RSS <b>{rss_a[rt]:.1f}/{rss_b[rt]:.1f}</b> <span class="m">MB · {boot_a[rt]:.0f}ms</span></div>'
         )
+    legend_html = "".join(
+        f'<span class="lg-item"><i class="dot" style="background:{RT_COLOR[rt]}"></i>{RT_SHORT[rt]}</span>'
+        for rt in runtimes
+    )
+    aio_sub = f" (aio {args.aio_sha})" if args.aio_sha else ""
+    mchip_fs = "9.2px" if n_rt >= 7 else "10.0px"
 
     quiet_badge = f"{host_info['quiet_n']}/{host_info['total_n']} 轮静载（{host_info['bmin']}–{host_info['bmax']}% busy）"
     badge_bg = "#ECFDF5" if host_info["quiet_n"] >= 27 and total_errs == 0 else "#FEF3C7"
@@ -284,7 +302,7 @@ def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   body {{
     font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", system-ui, sans-serif;
-    background: #F8FAFC; color: #0F172A; padding: 18px 24px; width: 1480px; height: 678px;
+    background: #F8FAFC; color: #0F172A; padding: 18px 24px; width: 1480px; height: {canvas_h}px;
   }}
   .hdr {{ display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 11px; border-bottom: 2px solid #E2E8F0; padding-bottom: 8px; }}
   h1 {{ font-size: 19.2px; font-weight: 800; }}
@@ -302,31 +320,24 @@ def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total
   .cu {{ font-size: 10.2px; font-weight: 500; color: #64748B; }}
   .sec-lbl {{ font-size: 10.0px; font-weight: 600; color: #475569; margin-bottom: 4px; background: #F1F5F9; padding: 2.5px 7px; border-radius: 4px; }}
   .r {{ display: flex; align-items: center; gap: 5px; margin-bottom: 4px; }}
-  .rl {{ width: 52px; font-size: 10.4px; font-weight: 600; color: #334155; white-space: nowrap; }}
+  .rl {{ width: 58px; font-size: 10.2px; font-weight: 600; color: #334155; white-space: nowrap; flex-shrink: 0; }}
   .tr {{ flex: 1; height: 11.5px; background: #F1F5F9; border-radius: 4px; overflow: hidden; }}
   .b {{ height: 100%; border-radius: 4px; }}
-  .rv {{ width: 118px; font-size: 10.0px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }}
-  .rv2 {{ width: 392px; font-size: 10.4px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }}
-  .m {{ color: #64748B; font-size: 9.4px; }}
-  .mstrip {{ display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 8px; }}
-  .mchip {{ background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 7px; padding: 5px 8px; font-size: 10.0px; display: flex; align-items: center; gap: 5px; white-space: nowrap; font-variant-numeric: tabular-nums; }}
+  .rv {{ width: 114px; font-size: 9.8px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; flex-shrink: 0; }}
+  .rv2 {{ width: 390px; font-size: 10.4px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; flex-shrink: 0; }}
+  .m {{ color: #64748B; font-size: 9.0px; }}
+  .mstrip {{ display: grid; grid-template-columns: repeat({n_rt}, 1fr); gap: 6px; margin-bottom: 8px; }}
+  .mchip {{ background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 7px; padding: 5px 6px; font-size: {mchip_fs}; display: flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; font-variant-numeric: tabular-nums; overflow: hidden; }}
   .footer {{ font-size: 10.6px; color: #475569; display: flex; justify-content: space-between; gap: 14px; }}
 </style></head><body>
   <div class="hdr">
     <div>
-      <h1>AFK-surf/netbench 每日全量实测（{args.date}）：六运行时双模式对比（{total_runs}/{total_runs} 轮 · {total_errs} 错误）</h1>
-      <div class="subtitle">OTP {host_info['otp_v']} BEAM · beamc {args.beamc_sha} · Go 1.24 · Pion {args.pion_sha} · Node {host_info['node_v']} · Bun {host_info['bun_v']} · 压测机 {args.host}</div>
+      <h1>AFK-surf/netbench 每日全量实测（{args.date}）：{rt_word}双模式对比（{total_runs}/{total_runs} 轮 · {total_errs} 错误）</h1>
+      <div class="subtitle">OTP {host_info['otp_v']} BEAM · beamc {args.beamc_sha} · Go 1.24 · Pion {args.pion_sha}{aio_sub} · Node {host_info['node_v']} · Bun {host_info['bun_v']} · 压测机 {args.host}</div>
     </div>
     <div class="hdr-r">
       <div class="pill">静载审计：{quiet_badge} · {total_runs} 轮 0 错误</div>
-      <div class="legend">
-        <span class="lg-item"><i class="dot" style="background:#7C3AED"></i>BEAM</span>
-        <span class="lg-item"><i class="dot" style="background:#EA580C"></i>beamc</span>
-        <span class="lg-item"><i class="dot" style="background:#0284C7"></i>Go 1.24</span>
-        <span class="lg-item"><i class="dot" style="background:#059669"></i>Pion</span>
-        <span class="lg-item"><i class="dot" style="background:#65A30D"></i>Node 24</span>
-        <span class="lg-item"><i class="dot" style="background:#DB2777"></i>Bun 1.4</span>
-      </div>
+      <div class="legend">{legend_html}</div>
     </div>
   </div>
   <div class="grid4">{''.join(top_cards)}</div>
@@ -346,7 +357,7 @@ def make_overview(args, cur_a, cur_b, hol_a, hol_b, host_info, total_runs, total
     <span>上方资源条为 5 场景均值集群 Peak RSS（常规/超订，MB）与常规冷启耗时（ms）；全部 3 轮交替轮换取中位数。</span>
   </div>
 </body></html>"""
-    render(html, Path(args.out_overview), 1480, 678)
+    render(html, Path(args.out_overview), 1480, canvas_h)
 
 
 def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b, host_info):
@@ -358,16 +369,26 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
         ("gateway_mesh_hol", "qps", "fast_p99_us", "4b. 2M 突发 HoL（快路径隔离）", "快路径 P99", True),
     ]
 
-    # Collect stats for beamc & pion
-    stats = {rt: {"up": 0, "flat": 0, "down": 0, "regs": [], "gains": []} for rt in ("beamc", "pion")}
+    delta_rts = [
+        rt for rt in ALL_DELTA_RTS
+        if all((sc, rt) in cur_a for sc, _, _, _, _, is_hol in items if not is_hol)
+        and all((sc, rt) in cur_b for sc, _, _, _, _, is_hol in items if not is_hol)
+        and rt in hol_a and rt in hol_b
+    ]
+    tracked_rts = [rt for rt in ("beamc", "pion", "pion_aio") if rt in delta_rts]
+    has_pa = "pion_aio" in delta_rts
+    pa_has_prev = has_pa and all((sc, "pion_aio") in prev_a for sc, _, _, _, _, is_hol in items if not is_hol) and "pion_aio" in phol_a
+
+    # Collect stats for beamc, pion (and pion_aio when present)
+    stats = {rt: {"up": 0, "flat": 0, "down": 0, "regs": [], "gains": [], "base": 0} for rt in tracked_rts}
 
     def get_pair(sc, is_hol, regime):
         if is_hol:
             return (phol_a, hol_a) if regime == "normal" else (phol_b, hol_b)
-        pa = {rt: prev_a[(sc, rt)] for rt in DELTA_RTS}
-        ca = {rt: cur_a[(sc, rt)] for rt in DELTA_RTS}
-        pb = {rt: prev_b[(sc, rt)] for rt in DELTA_RTS}
-        cb = {rt: cur_b[(sc, rt)] for rt in DELTA_RTS}
+        pa = {rt: prev_a[(sc, rt)] for rt in delta_rts if (sc, rt) in prev_a}
+        ca = {rt: cur_a[(sc, rt)] for rt in delta_rts if (sc, rt) in cur_a}
+        pb = {rt: prev_b[(sc, rt)] for rt in delta_rts if (sc, rt) in prev_b}
+        cb = {rt: cur_b[(sc, rt)] for rt in delta_rts if (sc, rt) in cur_b}
         return (pa, ca) if regime == "normal" else (pb, cb)
 
     # First pass: compute max abs pct for nice scaling + summary stats
@@ -382,7 +403,11 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
     for sc, tk, pk, title, plbl, is_hol in items:
         for reg in ("normal", "oversub4c"):
             pds, cds = get_pair(sc, is_hol, reg)
-            for rt in DELTA_RTS:
+            for rt in delta_rts:
+                if rt not in pds:
+                    if rt in stats:
+                        stats[rt]["base"] += 1
+                    continue
                 pv, cv = pds[rt][tk], cds[rt][tk]
                 pct = (cv - pv) / pv * 100.0
                 all_pcts.append(abs(pct))
@@ -397,7 +422,7 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
                     else:
                         stats[rt]["flat"] += 1
 
-    scale = max(25.0, min(60.0, max(all_pcts) * 1.12))
+    scale = max(25.0, min(60.0, (max(all_pcts) if all_pcts else 25.0) * 1.12))
 
     cards = []
     for sc, tk, pk, title, plbl, is_hol in items:
@@ -405,11 +430,32 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
         for reg, reg_lbl in (("normal", "normal（cpuset 0-15）"), ("oversub4c", "oversub4c（cpuset 0-3 + 4 burners）")):
             pds, cds = get_pair(sc, is_hol, reg)
             rows = []
-            for rt in DELTA_RTS:
-                pv, cv = pds[rt][tk], cds[rt][tk]
-                pp, cp = pds[rt][pk], cds[rt][pk]
-                pct = (cv - pv) / pv * 100.0
+            for rt in delta_rts:
+                cv = cds[rt][tk]
+                cp = cds[rt][pk]
                 is_anchor = rt in ("beam", "go")
+                rt_lbl = RT_SHORT[rt] + ("*" if is_anchor else "")
+                row_cls = "drow anchor" if is_anchor else "drow"
+                if rt not in pds:
+                    # Day-1 baseline transition (e.g. 6 -> 7 runtimes)
+                    c_go = cv / cds["go"][tk] if "go" in cds else 0.0
+                    go_badge = f'<span class="gbadge" style="color:#4F46E5">vs Go {c_go:.2f}× (首日)</span>' if "go" in cds else '<span class="gbadge" style="color:#4F46E5">首日基线</span>'
+                    rows.append(f"""
+                      <div class="{row_cls}">
+                        <div class="dlbl"><i class="dot" style="background:{RT_COLOR[rt]}"></i>{rt_lbl}</div>
+                        <div class="dtrack">
+                          <div class="zero"></div>
+                          <div class="dbase">首日基线</div>
+                        </div>
+                        <div class="dpct" style="color:#4F46E5">基线</div>
+                        <div class="dval"><b>{fmt_k(cv)}</b> <span class="m" style="color:#64748B">({fmt_ms(cp)})</span></div>
+                        {go_badge}
+                      </div>
+                    """)
+                    continue
+                pv = pds[rt][tk]
+                pp = pds[rt][pk]
+                pct = (cv - pv) / pv * 100.0
                 bar_w = min(50.0, abs(pct) / scale * 50.0)
                 if pct >= 3.0:
                     bcol = "#059669" if not is_anchor else "#86EFAC"
@@ -424,10 +470,8 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
                     tcol = "#475569"
                     left = 50.0 if pct >= 0 else 50.0 - bar_w
 
-                rt_lbl = RT_SHORT[rt] + ("*" if is_anchor else "")
-                row_cls = "drow anchor" if is_anchor else "drow"
                 p99_delta_col = "#047857" if cp < pp * 0.95 else ("#B91C1C" if cp > pp * 1.10 else "#64748B")
-                if not is_anchor:
+                if not is_anchor and "go" in pds and "go" in cds:
                     p_go = pv / pds["go"][tk]
                     c_go = cv / cds["go"][tk]
                     rel_go = (c_go / p_go - 1.0) * 100.0
@@ -471,11 +515,18 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
         return "、".join(tag for _, tag in s)
 
     bc_s, pi_s = stats["beamc"], stats["pion"]
-    pill_txt = (
-        f"绝对值 beamc +{bc_s['up']}/{bc_s['flat']}/-{bc_s['down']} · "
-        f"Pion +{pi_s['up']}/{pi_s['flat']}/-{pi_s['down']}（±3%）"
-    )
-    has_reg = bc_s["down"] > 0 or pi_s["down"] > 0
+    pill_parts = [
+        f"beamc +{bc_s['up']}/{bc_s['flat']}/-{bc_s['down']}",
+        f"Pion +{pi_s['up']}/{pi_s['flat']}/-{pi_s['down']}",
+    ]
+    if has_pa:
+        pa_s = stats["pion_aio"]
+        if pa_has_prev:
+            pill_parts.append(f"Pion+aio +{pa_s['up']}/{pa_s['flat']}/-{pa_s['down']}")
+        else:
+            pill_parts.append("Pion+aio 首日基线")
+    pill_txt = "绝对值 " + " · ".join(pill_parts) + "（±3%）"
+    has_reg = any(stats[rt]["down"] > 0 for rt in tracked_rts)
     pill_bg = "#FEF2F2" if has_reg else "#ECFDF5"
     pill_bd = "#FCA5A5" if has_reg else "#6EE7B7"
     pill_fg = "#991B1B" if has_reg else "#065F46"
@@ -484,13 +535,31 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
         pill_bg, pill_bd, pill_fg = "#FFFBEB", "#FCD34D", "#92400E"
 
     quiet_note = f"{args.host} {host_info['quiet_n']}/{host_info['total_n']} 轮静载（{host_info['bmin']}–{host_info['bmax']}% busy）"
+    aio_sub = ""
+    if args.aio_sha:
+        aio_sub = f" · aio {args.prev_aio_sha} → {args.aio_sha}" if args.prev_aio_sha else f" · aio {args.aio_sha}（首日基线）"
+    pa_footer = ""
+    if has_pa:
+        pa_s = stats["pion_aio"]
+        if pa_has_prev:
+            pa_footer = (
+                f'<div class="frow">'
+                f'<span><b>Pion+aio 绝对值 ≥+3%：</b>{fmt_list(pa_s["gains"], reverse=True, limit=6)}</span>'
+                f'<span><b>Pion+aio 绝对值 ≤-3%：</b>{fmt_list(pa_s["regs"], reverse=False, limit=6)}</span>'
+                f'</div>'
+            )
+        else:
+            pa_footer = (
+                '<div class="frow"><span><b>Pion+aio：</b>首日基线（前日数据不含 pion_aio，仅展示今日绝对值与 vs Go 比值）。</span></div>'
+            )
+    delta_h = 910 + max(0, len(delta_rts) - 4) * 95
 
     html = f"""<!doctype html>
 <html><head><meta charset="utf-8"><style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   body {{
     font-family: "Noto Sans CJK SC", "Noto Sans", "PingFang SC", system-ui, sans-serif;
-    background: #F8FAFC; color: #0F172A; padding: 18px 24px; width: 1480px; height: 910px;
+    background: #F8FAFC; color: #0F172A; padding: 18px 24px; width: 1480px; height: {delta_h}px;
   }}
   .hdr {{ display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 11px; border-bottom: 2px solid #E2E8F0; padding-bottom: 8px; }}
   h1 {{ font-size: 18.8px; font-weight: 800; }}
@@ -505,11 +574,12 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
   .sh {{ font-size: 10.2px; font-weight: 600; color: #475569; margin-bottom: 5px; background: #F1F5F9; padding: 2px 7px; border-radius: 4px; }}
   .drow {{ display: flex; align-items: center; gap: 7px; margin-bottom: 4.5px; }}
   .drow.anchor {{ opacity: 0.80; }}
-  .dlbl {{ width: 66px; font-size: 10.4px; font-weight: 700; color: #1E293B; display: flex; align-items: center; gap: 4px; white-space: nowrap; flex-shrink: 0; }}
+  .dlbl {{ width: 72px; font-size: 10.2px; font-weight: 700; color: #1E293B; display: flex; align-items: center; gap: 4px; white-space: nowrap; flex-shrink: 0; }}
   .dot {{ width: 8px; height: 8px; border-radius: 2px; display: inline-block; flex-shrink: 0; }}
-  .dtrack {{ flex: 1; height: 11.5px; background: #F1F5F9; border-radius: 4px; position: relative; min-width: 110px; }}
+  .dtrack {{ flex: 1; height: 11.5px; background: #F1F5F9; border-radius: 4px; position: relative; min-width: 100px; }}
   .zero {{ position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1.5px; background: #64748B; z-index: 2; }}
   .dbar {{ position: absolute; top: 1px; bottom: 1px; border-radius: 3px; }}
+  .dbase {{ position: absolute; left: 50%; transform: translateX(-50%); top: -2px; bottom: -2px; padding: 0 8px; background: #EEF2FF; border: 1px dashed #818CF8; border-radius: 3px; font-size: 8.5px; line-height: 1; display: flex; align-items: center; justify-content: center; color: #4338CA; font-weight: 700; white-space: nowrap; z-index: 3; }}
   .dpct {{ width: 48px; font-size: 10.4px; font-weight: 800; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; flex-shrink: 0; }}
   .dval {{ width: 204px; font-size: 9.8px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; color: #334155; flex-shrink: 0; }}
   .gbadge {{ width: 112px; font-size: 9.6px; font-weight: 700; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; flex-shrink: 0; }}
@@ -520,7 +590,7 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
   <div class="hdr">
     <div>
       <h1>AFK-surf/netbench 逐日变化（{args.prev_label} → {args.date}）：全 10 格吞吐、P99 与相对 Go 锚点涨跌</h1>
-      <div class="subtitle">beamc {args.prev_beamc_sha} → {args.beamc_sha} · Pion {args.prev_pion_sha} → {args.pion_sha} · {quiet_note} · 标 * 为未改动同机锚点 · ±{scale:.0f}% 标尺</div>
+      <div class="subtitle">beamc {args.prev_beamc_sha} → {args.beamc_sha} · Pion {args.prev_pion_sha} → {args.pion_sha}{aio_sub} · {quiet_note} · 标 * 为未改动同机锚点 · ±{scale:.0f}% 标尺</div>
     </div>
     <div class="pill">{pill_txt}</div>
   </div>
@@ -534,6 +604,7 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
       <span><b>Pion 绝对值 ≥+3%：</b>{fmt_list(pi_s['gains'], reverse=True, limit=6)}</span>
       <span><b>Pion 绝对值 ≤-3%：</b>{fmt_list(pi_s['regs'], reverse=False, limit=6)}</span>
     </div>
+    {pa_footer}
     <div class="frow" style="color:#64748B;">
       <span>说明：右列「vs Go」为同轮未改动 Go 1.24 锚点归一化比值及相对变化，用以区分宿主机底噪波动与真实代码演进。</span>
     </div>
@@ -542,7 +613,7 @@ def make_delta(args, prev_a, prev_b, phol_a, phol_b, cur_a, cur_b, hol_a, hol_b,
     </div>
   </div>
 </body></html>"""
-    render(html, Path(args.out_delta), 1480, 910)
+    render(html, Path(args.out_delta), 1480, delta_h)
 
 
 def main():
@@ -551,9 +622,11 @@ def main():
     ap.add_argument("--host", required=True)
     ap.add_argument("--beamc-sha", required=True)
     ap.add_argument("--pion-sha", required=True)
+    ap.add_argument("--aio-sha", default="")
     ap.add_argument("--prev-label", required=True)
     ap.add_argument("--prev-beamc-sha", required=True)
     ap.add_argument("--prev-pion-sha", required=True)
+    ap.add_argument("--prev-aio-sha", default="")
     ap.add_argument("--cur-norm", required=True)
     ap.add_argument("--cur-norm-hol", required=True)
     ap.add_argument("--cur-over", required=True)

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from contextlib import ExitStack, contextmanager
 from functools import cache
 from pathlib import Path
@@ -733,17 +734,204 @@ def proc_threads_note(meta):
     return f"rings={meta['io_uring_fds']} info={meta['io_info']!r}"
 
 
+@contextmanager
+def pubsub_cluster(runtime):
+    """Start all 3 brokers simultaneously to verify zero peer-dial deadlock."""
+    c0, c1, c2, m0, m1, m2 = run_one.alloc_ports(6)
+    cports = [c0, c1, c2]
+    mports = [m0, m1, m2]
+    nodes = []
+    with tempfile.TemporaryDirectory(prefix="nb_ps_") as tmp:
+        try:
+            for idx in range(3):
+                rf = Path(tmp) / f"broker{idx}.ready"
+                peers = [mports[(idx + 1) % 3], mports[(idx + 2) % 3]]
+                args = [str(idx), str(cports[idx]), str(mports[idx]), "4", str(rf), str(peers[0]), str(peers[1])]
+                nodes.append(run_one.spawn_node(f"broker{idx}", runtime, "pubsub_mesh", args, 4, Path(tmp)))
+            for idx in range(3):
+                run_one.wait_file(Path(tmp) / f"broker{idx}.ready", procs=[(n, p) for n, p, *_ in nodes])
+            if runtime == "pion_aio":
+                run_one.aio_info(nodes, 4, 0)
+            yield cports
+            run_one.wait_and_rss(nodes)
+            check([p.returncode for _, p, *_ in nodes], [0] * 3)
+        finally:
+            if any(p.poll() is None for _, p, *_ in nodes):
+                run_one.wait_and_rss(nodes, timeout=0)
+
+
+def verify_pubsub(runtime):
+    with pubsub_cluster(runtime) as cports:
+        result = json.loads(subprocess.check_output(
+            [ROOT / "harness/bench_pubsub", str(cports[0]), str(cports[1]), str(cports[2]),
+             "20", "10", "2", "100"], timeout=60))
+        check(result["errors"], 0)
+        check(result["delivered"], result["expected"])
+        check(result["xor_ok"], True)
+        print(runtime, f"pubsub_mesh {result['delivered']}/{result['expected']} xor_ok=True OK")
+
+
+def verify_pubsub_adversarial():
+    """Verify disconnected-subscriber tolerance, TCP fragmentation & CRLF, and clean QUIT."""
+    with pubsub_cluster("pion_aio") as cports:
+        with ExitStack() as stack:
+            sub_dead = stack.enter_context(socket.create_connection(("127.0.0.1", cports[0]), timeout=5))
+            sub_live = stack.enter_context(socket.create_connection(("127.0.0.1", cports[0]), timeout=5))
+            sub_rem = stack.enter_context(socket.create_connection(("127.0.0.1", cports[1]), timeout=5))
+            sub_frag = stack.enter_context(socket.create_connection(("127.0.0.1", cports[2]), timeout=5))
+            for s in (sub_dead, sub_live, sub_rem, sub_frag):
+                s.settimeout(5)
+            f_dead = stack.enter_context(sub_dead.makefile("rb"))
+            f_live = stack.enter_context(sub_live.makefile("rb"))
+            f_rem = stack.enter_context(sub_rem.makefile("rb"))
+            f_frag = stack.enter_context(sub_frag.makefile("rb"))
+            sub_dead.sendall(b"SUB t0\n")
+            sub_live.sendall(b"SUB t0\n")
+            sub_rem.sendall(b"SUB t0\n")
+            check(f_dead.readline(), b"SUBOK t0\n")
+            check(f_live.readline(), b"SUBOK t0\n")
+            check(f_rem.readline(), b"SUBOK t0\n")
+
+            # Disconnect sub_dead abruptly via RST before publishing.
+            sub_dead.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            sub_dead.close()
+            time.sleep(0.05)
+
+            # Publish on broker 0; live local sub and remote sub must both receive it.
+            pub = stack.enter_context(socket.create_connection(("127.0.0.1", cports[0]), timeout=5))
+            pub.settimeout(5)
+            f_pub = stack.enter_context(pub.makefile("rb"))
+            pub.sendall(b"PUB t0 1 0 1000 hello\n")
+            check(f_pub.readline(), b"PUBOK 1\n")
+            check(f_live.readline(), b"MSG t0 1 0 1000 hello\n")
+            check(f_rem.readline(), b"MSG t0 1 0 1000 hello\n")
+
+            # TCP fragmentation and CRLF lines for SUB and PUB.
+            for ch in (b"SU", b"B ", b"t5", b"\r", b"\n"):
+                sub_frag.sendall(ch)
+                time.sleep(0.005)
+            check(f_frag.readline(), b"SUBOK t5\n")
+            for ch in (b"PU", b"B t5 ", b"99 0 ", b"2000 ", b"fragbody", b"\r", b"\n"):
+                pub.sendall(ch)
+                time.sleep(0.005)
+            check(f_pub.readline(), b"PUBOK 99\n")
+            check(f_frag.readline(), b"MSG t5 99 0 2000 fragbody\n")
+
+            # Clean shutdown across all 3 brokers.
+            for p in cports:
+                with socket.create_connection(("127.0.0.1", p), timeout=5) as qc, qc.makefile("rb") as qf:
+                    qc.sendall(b"QUIT\n")
+                    check(qf.readline(), b"BYE\n")
+    print("pion_aio pubsub_mesh disconnected-sub tolerance, fragmentation/CRLF & QUIT OK")
+
+
+@contextmanager
+def raft_cluster(runtime):
+    p_lead, p_f1, p_f2 = run_one.alloc_ports(3)
+    nodes = []
+    with tempfile.TemporaryDirectory(prefix="nb_rf_") as tmp:
+        try:
+            for idx, fp in enumerate([p_f1, p_f2]):
+                rf = Path(tmp) / f"follower{idx+1}.ready"
+                nodes.append(run_one.spawn_node(f"follower{idx+1}", runtime, "raft_log",
+                                                ["follower", str(fp), "4", str(rf)], 4, Path(tmp)))
+            for idx in range(2):
+                run_one.wait_file(Path(tmp) / f"follower{idx+1}.ready", procs=[(n, p) for n, p, *_ in nodes])
+            lrf = Path(tmp) / "leader.ready"
+            nodes.append(run_one.spawn_node("leader", runtime, "raft_log",
+                                            ["leader", str(p_lead), "4", str(lrf), str(p_f1), str(p_f2)], 4, Path(tmp)))
+            run_one.wait_file(lrf, procs=[(n, p) for n, p, *_ in nodes])
+            if runtime == "pion_aio":
+                run_one.aio_info(nodes, 4, 0)
+            yield p_lead
+            run_one.wait_and_rss(nodes)
+            check([p.returncode for _, p, *_ in nodes], [0] * 3)
+        finally:
+            if any(p.poll() is None for _, p, *_ in nodes):
+                run_one.wait_and_rss(nodes, timeout=0)
+
+
+def parse_raft_stat(stat_line):
+    # STATE <ci> <sh14> f1=[STATE <li1> <ai1> <sh1>] f2=[STATE <li2> <ai2> <sh2>]
+    head, rest = stat_line.split(" f1=[", 1)
+    f1_s, f2_s = rest.split("] f2=[", 1)
+    f2_s = f2_s.rstrip("]")
+    hp = head.split()
+    f1p = f1_s.split()
+    f2p = f2_s.split()
+    check((hp[0], f1p[0], f2p[0]), ("STATE", "STATE", "STATE"))
+    return (int(hp[1]), hp[2]), (int(f1p[1]), int(f1p[2]), f1p[3]), (int(f2p[1]), int(f2p[2]), f2p[3])
+
+
+def verify_raft(runtime):
+    with raft_cluster(runtime) as p_lead:
+        result = json.loads(subprocess.check_output(
+            [ROOT / "harness/bench_raft", str(p_lead), "16", "2000", "200", "2"], timeout=60))
+        check(result["errors"], 0)
+        check(result["ops"], 2000)
+        check(result["idx_contiguous"], True)
+        (ci, sh), (li1, ai1, sh1), (li2, ai2, sh2) = parse_raft_stat(result["stat"])
+        check((ci, li1, ai1, li2, ai2), (2200, 2200, 2200, 2200, 2200))
+        check((sh1, sh2), (sh, sh))
+        print(runtime, f"raft_log 2000 ops idx_contiguous=True state_hash={sh} OK")
+        return sh
+
+
+def verify_raft_adversarial():
+    """Verify follower NACK on wrong prev_index, exact CRC32/FNV hash, fragmentation/CRLF, and QUIT."""
+    with tempfile.TemporaryDirectory(prefix="nb_rf_adv_") as tmp:
+        fport, = run_one.alloc_ports(1)
+        fready = Path(tmp) / "f.ready"
+        fnode = run_one.spawn_node("follower", "pion_aio", "raft_log", ["follower", str(fport), "1", str(fready)], 1, Path(tmp))
+        try:
+            run_one.wait_file(fready, procs=[fnode[:2]])
+            with socket.create_connection(("127.0.0.1", fport), timeout=5) as s, s.makefile("rb") as f:
+                s.settimeout(5)
+                crc1 = zlib.crc32(b"1:op_one") & 0xFFFFFFFF
+                crc2 = zlib.crc32(b"2:op two") & 0xFFFFFFFF
+                sh = 2166136261
+                for b in b"op_one":
+                    sh = ((sh ^ b) * 16777619) & 0xFFFFFFFF
+                for b in b"op two":
+                    sh = ((sh ^ b) * 16777619) & 0xFFFFFFFF
+                s.sendall(b"AE 1 1 0 0 op_one\n")
+                check(f.readline(), f"ACK 1 1 {crc1:08x}\n".encode())
+                # Wrong prev_index must yield NACK with current last_idx=1.
+                s.sendall(b"AE 1 3 5 0 op_bad\n")
+                check(f.readline(), b"NACK 1 1\n")
+                # Fragmented CRLF AE with space in op payload.
+                for ch in (b"AE 1 2 ", b"1 2 op", b" two\r", b"\n"):
+                    s.sendall(ch)
+                    time.sleep(0.005)
+                check(f.readline(), f"ACK 1 2 {crc2:08x}\n".encode())
+                # Fragmented CRLF SYNC.
+                for ch in (b"SY", b"NC ", b"2\r", b"\n"):
+                    s.sendall(ch)
+                    time.sleep(0.005)
+                check(f.readline(), f"STATE 2 2 {sh:014x}\n".encode())
+                s.sendall(b"QUIT\r\n")
+                check(f.readline(), b"BYE\n")
+            check(fnode[1].wait(timeout=5), 0)
+            print("pion_aio raft_log NACK, CRC32/state_hash, fragmentation/CRLF & QUIT OK")
+        finally:
+            run_one.wait_and_rss([fnode], timeout=0.1)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--runtimes", default="go,pion,beamc,pion_aio",
-                    help="Comma-separated runtimes for KV/gateway matrix (default: go,pion,beamc,pion_aio)")
+                    help="Comma-separated runtimes for KV/pubsub/raft/gateway matrix (default: go,pion,beamc,pion_aio)")
     args = ap.parse_args()
     runtimes = [r.strip() for r in args.runtimes.split(",") if r.strip()]
     expected = reference_kv()
     for runtime in runtimes:
         verify_kv(runtime, expected)
         asyncio.run(verify_parallel(runtime))
+        verify_pubsub(runtime)
+        verify_raft(runtime)
         verify_gateway(runtime, 0)
+    verify_pubsub_adversarial()
+    verify_raft_adversarial()
     verify_pool_backend()
     verify_insched_env()
     for interval in (32768, 65536, 262144, 524288):

@@ -253,8 +253,6 @@ def run_scenario(scenario: str, runtime: str, workers: int = 4, quick: bool = Fa
         raise ValueError(f"unknown regime: {regime!r} (valid: {', '.join(VALID_REGIMES)})")
     if workers < 1:
         raise ValueError(f"workers must be >= 1, got {workers}")
-    if runtime == "pion_aio" and impl_scenario_name(scenario) not in ("kv_cluster", "gateway_mesh"):
-        raise ValueError(f"pion_aio does not implement {scenario}")
     if aio_check_every < 0 or aio_check_every > 2**63 - 1:
         raise ValueError("--aio-check-every must be a nonnegative int64")
     if aio_check_every and (runtime != "pion_aio" or impl_scenario_name(scenario) != "gateway_mesh"):
