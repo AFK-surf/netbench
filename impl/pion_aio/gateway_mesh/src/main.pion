@@ -12,7 +12,7 @@ fn counts() -> Counts {
   Counts::{ buckets: ImmArray::from_array(buckets) }
 }
 
-fn auth(io : aio::Io, l : aio::Listener, c : aio::Conn, users : Counts) -> Unit {
+fn auth(io : aio::Io, lanes : ImmArray[Lane], c : aio::Conn, users : Counts) -> Unit {
   let r = wire::reader(io, c)
   let o = wire::out(8192)
   while r.line_range() {
@@ -21,7 +21,7 @@ fn auth(io : aio::Io, l : aio::Listener, c : aio::Conn, users : Counts) -> Unit 
     if wire::eq_str(r.buf, r.lo, s1, "QUIT") {
       if wire::find_sp(r.buf, s1 + 1, r.hi) >= 0 { break }
       o.str("BYE "); o.bytes(r.buf, s1 + 1, r.hi); o.byte(b'\n')
-      let _ = o.flush(io, c); io.close_listener(l); return
+      let _ = o.flush(io, c); close_all(lanes); return
     }
     if !wire::eq_str(r.buf, r.lo, s1, "AUTH") { break }
     let s2 = wire::find_sp(r.buf, s1 + 1, r.hi)
@@ -296,7 +296,7 @@ fn query(io : aio::Io, svc : Services, lane : Int, ca : wire::Call, cb : wire::C
   Some(())
 }
 
-fn gateway(io : aio::Io, l : aio::Listener, c : aio::Conn, svc : Services, lane : Int) -> Unit {
+fn gateway(io : aio::Io, lanes : ImmArray[Lane], c : aio::Conn, svc : Services, lane : Int) -> Unit {
   let r = wire::reader(io, c, capacity=8192)
   let ca = wire::new_call(svc.auth)
   let cb = wire::new_call(svc.b0)
@@ -308,10 +308,19 @@ fn gateway(io : aio::Io, l : aio::Listener, c : aio::Conn, svc : Services, lane 
   let empty = Bytes::new(0)
   while r.request_range() {
     if wire::eq_str(r.buf, r.m_lo, r.m_hi, "POST") && wire::eq_str(r.buf, r.p_lo, r.p_hi, "/shutdown") {
+      let mut all_ok = true
       for p in [svc.auth, svc.b0, svc.b1] {
-        if !p.call_into(io, 0, ca, tx, "QUIT", ra) || !wire::starts_str(ra.buf, 0, ra.len, "BYE ") { return }
+        if !p.call_into(io, 0, ca, tx, "QUIT", ra) || !wire::starts_str(ra.buf, 0, ra.len, "BYE ") {
+          all_ok = false
+        }
       }
-      let _ = wire::reply_str(io, c, out, "BYE", close=true); io.close_listener(l); return
+      if all_ok {
+        let _ = wire::reply_str(io, c, out, "BYE", close=true)
+      } else {
+        let _ = wire::reply_bytes(io, c, out, empty, 0, 0, status="502 Bad Gateway", close=true)
+      }
+      close_all(lanes)
+      return
     }
     if !wire::eq_str(r.buf, r.m_lo, r.m_hi, "POST") || !wire::eq_str(r.buf, r.p_lo, r.p_hi, "/api/v1/query") {
       if !wire::reply_bytes(io, c, out, empty, 0, 0, status="404 Not Found") { return }
@@ -338,20 +347,169 @@ pub fn main(w : World) -> Int {
   if role == "backend" && check_every == 0L && env_get(w, "PION_AIO_IN_SCHED").unwrap_or("") != "1" {
     return run_backend_pool(w, port, workers, args[4])
   }
-  wire::run(w, role, workers, check_every, fn(io, g) {
-    if role == "auth" {
-      let users = counts()
-      return wire::serve(w, io, g, port, args[4], fn(group, l, c, _id) { io.start(group, fn() { auth(io, l, c, users) }) })
-    }
-    if role == "backend" {
-      return wire::serve(w, io, g, port, args[4], fn(group, l, c, _id) { io.start(group, fn() { backend(io, l, c, check_every) }) })
-    }
-    if role != "gateway" || args.length() != 8 { return Err(aio::IoError::Invalid) }
-    let svc = Services::{
-      auth: wire::dial(io, g, args[5].to_int().unwrap_or(0), workers)?,
-      b0: wire::dial(io, g, args[6].to_int().unwrap_or(0), workers)?,
-      b1: wire::dial(io, g, args[7].to_int().unwrap_or(0), workers)?,
-    }
-    wire::serve(w, io, g, port, args[4], fn(group, l, c, id) { io.start(group, fn() { gateway(io, l, c, svc, id) }) })
+  if role == "backend" {
+    return wire::run(w, role, workers, check_every, fn(io, g) {
+      wire::serve(w, io, g, port, args[4], fn(group, l, c, _id) { io.start(group, fn() { backend(io, l, c, check_every) }) })
+    })
+  }
+  if (role == "auth" && args.length() != 5) || (role == "gateway" && args.length() != 8) || (role != "auth" && role != "gateway") { return 2 }
+  match in_lanes(w, port, workers, args) {
+    Ok(_) => 0
+    Err(e) => { io_eprintln(w, role + ": " + e.message()); 1 }
+  }
+}
+
+// A thread that shares nothing with the others: its own `Io`, clients and connections to the services behind it. All lanes listen
+// on one port, and Linux gives each client to one of them.
+struct Lane { io : aio::Io, l : aio::Listener }
+
+fn backend_name(b : aio::Backend) -> String {
+  match b {
+    aio::Backend::Uring => "uring"
+    aio::Backend::Fibers => "fibers"
+    aio::Backend::Epoll => "epoll"
+    aio::Backend::Kqueue => "kqueue"
+    aio::Backend::Iocp => "iocp"
+    aio::Backend::Threads => "threads"
+    aio::Backend::Single => "single"
+    aio::Backend::Scripted => "scripted"
+    aio::Backend::Auto => "auto"
+  }
+}
+
+fn close_all(lanes : ImmArray[Lane]) -> Unit { for x in lanes { x.io.close_listener(x.l) } }
+
+fn shutdown_lanes(open : Array[Lane]) -> Unit {
+  for x in open {
+    x.io.close_listener(x.l)
+    let _ = x.io.shutdown()
+  }
+}
+
+struct ErrSlot {
+  mut err : Option[aio::IoError]
+}
+
+fn record_lane_err(init_err : Mutex[ErrSlot], lanes : ImmArray[Lane], e : aio::IoError) -> Unit {
+  init_err.with_lock(fn(slot) {
+    if slot.err is None { slot.err = Some(e) }
   })
+  close_all(lanes)
+}
+
+fn in_lanes(w : World, port : Int, workers : Int, args : Array[String]) -> Result[Unit, aio::IoError] {
+  let is_gateway = args[1] == "gateway"
+  let open : Array[Lane] = []
+  let mut bad_lane : Option[aio::Info] = None
+  for _ in 0..<workers {
+    let io = match aio::Io::open(w, backend=aio::Backend::Fibers, cores=1) {
+      Ok(x) => x
+      Err(e) => { shutdown_lanes(open); return Err(e) }
+    }
+    let info = io.info()
+    if info.backend != aio::Backend::Fibers || info.reason.length() > 0 {
+      bad_lane = Some(info)
+      let _ = io.shutdown()
+      break
+    }
+    let l = match io.listen("127.0.0.1", port, share_port=true) {
+      Ok(x) => x
+      Err(e) => { let _ = io.shutdown(); shutdown_lanes(open); return Err(e) }
+    }
+    open.push(Lane::{ io: io, l: l })
+  }
+  match bad_lane {
+    Some(info) => {
+      let bname = backend_name(info.backend)
+      io_eprintln(w, "role=\{args[1]} backend=\{bname} cores=\{workers} lanes=\{workers} check_every=0 reason=\{info.reason}")
+      shutdown_lanes(open)
+      return Err(aio::IoError::Unsupported)
+    }
+    None => ()
+  }
+  let info0 = open[0].io.info()
+  let bname = backend_name(info0.backend)
+  io_eprintln(w, "role=\{args[1]} backend=\{bname} cores=\{workers} lanes=\{workers} check_every=0 reason=\{info0.reason}")
+  let lanes = ImmArray::from_array(open)
+  let users = counts()
+  let ports : Array[Int] = []
+  if is_gateway {
+    for i in 5..<args.length() { ports.push(args[i].to_int().unwrap_or(0)) }
+  }
+  let behind = ImmArray::from_array(ports)
+  let ready_ch : Channel[Result[Unit, aio::IoError]] = Channel::new(workers)
+  let ended : Channel[Result[Unit, aio::IoError]] = Channel::new(workers)
+  let init_err = Mutex::new(ErrSlot::{ err: None })
+  let write_failed = AtomicInt::new(0)
+  scope(w, fn(s) {
+    for x in lanes { spawn(s, fn() { let _ = ended.send(in_lane(x, lanes, users, behind, is_gateway, ready_ch, init_err)) }) }
+    let mut first_err : Option[aio::IoError] = None
+    for _ in 0..<workers {
+      match ready_ch.recv() {
+        Some(Ok(())) => ()
+        Some(Err(e)) => if first_err is None { first_err = Some(e); close_all(lanes) }
+        None => if first_err is None { first_err = Some(aio::IoError::Closed); close_all(lanes) }
+      }
+    }
+    match first_err {
+      Some(e) => record_lane_err(init_err, lanes, e)
+      None => {
+        let mut need_close = false
+        init_err.with_lock(fn(slot) {
+          if slot.err is Some(_) {
+            need_close = true
+          } else if fs_write(w, args[4], "READY\n") is Err(_) {
+            write_failed.store(1)
+            need_close = true
+          }
+        })
+        if need_close { close_all(lanes) }
+      }
+    }
+  })
+  ready_ch.close()
+  let mut bad : Option[aio::IoError] = None
+  init_err.with_lock(fn(slot) { bad = slot.err })
+  if bad is Some(e) { return Err(e) }
+  if write_failed.load() != 0 { return Err(aio::IoError::Invalid) }
+  for _ in 0..<workers { if ended.recv() is Some(Err(e)) { return Err(e) } }
+  Ok(())
+}
+
+fn in_lane(x : Lane, lanes : ImmArray[Lane], users : Counts, behind : ImmArray[Int], is_gateway : Bool, ready_ch : Channel[Result[Unit, aio::IoError]], init_err : Mutex[ErrSlot]) -> Result[Unit, aio::IoError] {
+  let io = x.io
+  let signaled = AtomicInt::new(0)
+  let r = io.group(fn(g) {
+    let res = lets_in(io, g, x.l, lanes, users, behind, is_gateway, ready_ch, signaled)
+    if res is Err(e) { record_lane_err(init_err, lanes, e) }
+    io.cancel_group(g)
+    res
+  })
+  if r is Err(e) { record_lane_err(init_err, lanes, e) }
+  if signaled.load() == 0 { let _ = ready_ch.send(r) }
+  let end = io.shutdown()
+  if end is Err(e) { record_lane_err(init_err, lanes, e) }
+  match r {
+    Err(e) => Err(e)
+    Ok(_) => end
+  }
+}
+
+fn lets_in(io : aio::Io, g : Option[Scope], l : aio::Listener, lanes : ImmArray[Lane], users : Counts, behind : ImmArray[Int], is_gateway : Bool, ready_ch : Channel[Result[Unit, aio::IoError]], signaled : AtomicInt) -> Result[Unit, aio::IoError] {
+  let svc = if !is_gateway { None } else {
+    Some(Services::{ auth: wire::dial(io, g, behind[0], 1)?, b0: wire::dial(io, g, behind[1], 1)?, b1: wire::dial(io, g, behind[2], 1)? })
+  }
+  signaled.store(1)
+  let _ = ready_ch.send(Ok(()))
+  while true {
+    match io.accept(l) {
+      Ok(c) => match svc {
+        Some(svc) => io.start(g, fn() { gateway(io, lanes, c, svc, 0) })?
+        None => io.start(g, fn() { auth(io, lanes, c, users) })?
+      }
+      Err(aio::IoError::Closed) => break
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(())
 }
