@@ -1,20 +1,12 @@
 import "aio"
 import "wire"
 
-let FAST_CAP : Int = 128
-let SLOW_CAP : Int = 4096
-
-struct SubUpgrade {
-  mut closed : Bool
-  mut send_bye : Bool
-  mut slow : Option[Channel[String]]
-}
+let SUB_CAP : Int = 4096
 
 val struct Sub {
   id : Int64
-  fast : Channel[String]
-  upgraded : AtomicInt
-  up_mu : Mutex[SubUpgrade]
+  ch : Channel[String]
+  send_bye : AtomicInt
 }
 
 struct Broker {
@@ -110,60 +102,10 @@ fn put_fast(io : aio::Io, ch : Channel[String], msg : String) -> Result[Bool, ai
   }
 }
 
-fn get_or_upgrade_slow(sub : Sub) -> Option[Channel[String]] {
-  let sc = sub.up_mu.with_lock(fn(u) {
-    if u.closed { return None }
-    match u.slow {
-      Some(ch) => Some(ch)
-      None => {
-        let ch : Channel[String] = Channel::new(SLOW_CAP)
-        u.slow = Some(ch)
-        sub.upgraded.store(1)
-        // Close fast channel (retaining buffered items) so no late producer sneaks ahead of slow.
-        sub.fast.close()
-        Some(ch)
-      }
-    }
-  })
-  sc
-}
-
-fn send_sub_slow(io : aio::Io, sub : Sub, msg : String) -> Result[Bool, aio::IoError] {
-  match get_or_upgrade_slow(sub) {
-    Some(ch) => put_fast(io, ch, msg)
-    None => Ok(false)
-  }
-}
-
-fn close_sub_all(sub : Sub) -> Unit {
-  let slow_opt = sub.up_mu.with_lock(fn(u) {
-    u.closed = true
-    let s = u.slow
-    s
-  })
-  sub.fast.close()
-  if slow_opt is Some(sch) { sch.close() }
-}
-
 fn deliver_local(io : aio::Io, b : Broker, cache : TopicCache, buf : Bytes, lo : Int, hi : Int, msg : String) -> Result[Unit, aio::IoError] {
   let subs = lookup_topic(b, cache, buf, lo, hi)
   for i in 0..<subs.length() {
-    let sub = subs[i]
-    if sub.upgraded.load() != 0 {
-      let _ = send_sub_slow(io, sub, msg)?
-    } else {
-      match sub.fast.try_send(msg) {
-        Ok(true) => {}
-        Ok(false) => {
-          if sub.upgraded.load() != 0 {
-            let _ = send_sub_slow(io, sub, msg)?
-          }
-        }
-        Err(_) => {
-          let _ = send_sub_slow(io, sub, msg)?
-        }
-      }
-    }
+    let _ = put_fast(io, subs[i].ch, msg)?
   }
   Ok(())
 }
@@ -213,28 +155,18 @@ fn drain_chan_loop(io : aio::Io, c : aio::Conn, ch : Channel[String], o : wire::
 fn sub_writer_loop(io : aio::Io, c : aio::Conn, sub : Sub, done_ch : Channel[Unit]) -> Unit {
   let o = wire::out(4096)
   let batch : Array[String] = Array::with_capacity(64)
-  if !drain_chan_loop(io, c, sub.fast, o, batch) {
-    close_sub_all(sub)
+  if !drain_chan_loop(io, c, sub.ch, o, batch) {
+    sub.ch.close()
     io.close(c)
     done_ch.close()
     return
   }
-  let slow_opt = sub.up_mu.with_lock(fn(u) { u.slow })
-  if slow_opt is Some(sch) {
-    if !drain_chan_loop(io, c, sch, o, batch) {
-      close_sub_all(sub)
-      io.close(c)
-      done_ch.close()
-      return
-    }
-  }
-  let send_bye = sub.up_mu.with_lock(fn(u) { u.send_bye })
-  if send_bye {
+  if sub.send_bye.load() != 0 {
     o.reset()
     out_str_fast(o, "BYE\n")
     let _ = o.flush(io, c)
   }
-  close_sub_all(sub)
+  sub.ch.close()
   done_ch.close()
 }
 
@@ -295,13 +227,9 @@ fn client_conn(io : aio::Io, c : aio::Conn, b : Broker) -> Unit {
         if sub_opt is Some(sub) {
           unsubscribe_all(b, sub_id, sub_topics)
           sub_topics.clear()
-          sub.up_mu.with_lock(fn(u) {
-            u.closed = true
-            u.send_bye = true
-            sub.upgraded.store(1)
-            sub.fast.close()
-            if u.slow is Some(sch) { sch.close() }
-          })
+          // Store before close so sub_writer_loop observes send_bye after draining queued items.
+          sub.send_bye.store(1)
+          sub.ch.close()
           if done_opt is Some(dch) {
             let _ = io.group(fn(tg) {
               let _ = io.start(tg, fn() {
@@ -330,17 +258,15 @@ fn client_conn(io : aio::Io, c : aio::Conn, b : Broker) -> Unit {
           Some(s) => s
           None => {
             if o.len > 0 && !o.flush(io, c) { break }
-            let up = SubUpgrade::{ closed: false, send_bye: false, slow: None }
             sub_id = b.next_sub_id.fetch_add(1).to_int64() + 1L
             let s = Sub::{
               id: sub_id,
-              fast: Channel::new(FAST_CAP),
-              upgraded: AtomicInt::new(0),
-              up_mu: Mutex::new(move up),
+              ch: Channel::new(SUB_CAP),
+              send_bye: AtomicInt::new(0),
             }
             let dch : Channel[Unit] = Channel::new(1)
             if io.start(cg, fn() { sub_writer_loop(io, c, s, dch) }) is Err(_) {
-              close_sub_all(s)
+              s.ch.close()
               dch.close()
               return
             }
@@ -351,16 +277,7 @@ fn client_conn(io : aio::Io, c : aio::Conn, b : Broker) -> Unit {
         }
         subscribe(b, topic, sub)
         sub_topics.push(topic)
-        let ok = if sub.upgraded.load() != 0 {
-          send_sub_slow(io, sub, "SUBOK " + topic + "\n") is Ok(true)
-        } else {
-          match sub.fast.try_send("SUBOK " + topic + "\n") {
-            Ok(true) => true
-            Ok(false) => sub.upgraded.load() != 0 && (send_sub_slow(io, sub, "SUBOK " + topic + "\n") is Ok(true))
-            Err(_) => send_sub_slow(io, sub, "SUBOK " + topic + "\n") is Ok(true)
-          }
-        }
-        if !ok { break }
+        if !(put_fast(io, sub.ch, "SUBOK " + topic + "\n") is Ok(true)) { break }
       } else if wire::eq_str(r.buf, r.lo, s1, "PUB") {
         // PUB <topic> <msg_id> <src_node> <ts_us> <payload>
         if sub_opt is Some(_) { break }
@@ -398,7 +315,7 @@ fn client_conn(io : aio::Io, c : aio::Conn, b : Broker) -> Unit {
       }
     }
     if sub_opt is Some(sub) {
-      close_sub_all(sub)
+      sub.ch.close()
     } else {
       let _ = o.flush(io, c)
     }
