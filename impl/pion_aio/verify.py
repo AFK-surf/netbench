@@ -869,6 +869,7 @@ def verify_pubsub_adversarial():
                 break
         f_pub.close()
         check(backpressured, True)
+        check(sent_n >= 1, True)
         # Verify another publisher on an unrelated topic still receives PUBOK immediately.
         with socket.create_connection(("127.0.0.1", pub_port), timeout=3) as fp, fp.makefile("rb") as fpf:
             fp.settimeout(3)
@@ -1027,25 +1028,41 @@ def verify_pubsub_adversarial():
                 if any(p.poll() is None for _, p, *_ in ns):
                     run_one.wait_and_rss(ns, timeout=0)
 
-    # P1 regression: concurrent publisher during subscriber QUIT -> <= 1 BYE\n and zero MSG lines after BYE\n.
+    # P1/P2 regression: concurrent publisher during subscriber QUIT -> exact 1 trailing BYE\n, only MSG before BYE\n, verified PUBOKs.
     import threading
     for _ in range(3):
         with tempfile.TemporaryDirectory(prefix="nb_ps_pubq_") as tmp:
             cps, ns = launch_ps_cluster(tmp, workers=4)
             stop = threading.Event()
+            quit_sent = threading.Event()
+            first_pubok = threading.Event()
+            pub_errs = []
+            pub_ok_count = [0]
             def pub_loop(port):
+                seq = 1
                 try:
                     with socket.create_connection(("127.0.0.1", port), timeout=3) as ps, ps.makefile("rb") as pf:
-                        ps.settimeout(1.0)
-                        seq = 1
+                        ps.settimeout(2.0)
                         while not stop.is_set():
                             ps.sendall(f"PUB race {seq} 0 1000 hi\n".encode())
                             ln = pf.readline()
-                            if not ln:
+                            if ln == b"":
+                                if not stop.is_set() and not quit_sent.is_set():
+                                    pub_errs.append(f"unexpected EOF at seq={seq}")
                                 break
+                            exp = f"PUBOK {seq}\n".encode()
+                            if ln != exp:
+                                pub_errs.append(f"PUBOK mismatch at seq={seq}: got {ln!r}, expected {exp!r}")
+                                break
+                            pub_ok_count[0] += 1
+                            first_pubok.set()
                             seq += 1
-                except OSError:
-                    pass
+                except (BrokenPipeError, ConnectionResetError) as e:
+                    if not stop.is_set() and not quit_sent.is_set():
+                        pub_errs.append(f"pub socket error at seq={seq}: {e!r}")
+                except OSError as e:
+                    if not stop.is_set():
+                        pub_errs.append(f"pub unexpected OSError at seq={seq}: {e!r}")
             try:
                 with socket.create_connection(("127.0.0.1", cps[0]), timeout=5) as sc:
                     sc.settimeout(5)
@@ -1059,9 +1076,24 @@ def verify_pubsub_adversarial():
                     check(subok, b"SUBOK race\n")
                     t = threading.Thread(target=pub_loop, args=(cps[0],), daemon=True)
                     t.start()
-                    time.sleep(0.02)
+                    # Wait until at least one real MSG line arrives before sending QUIT (no blind sleep).
+                    pre = b""
+                    saw_msg = False
+                    while not saw_msg:
+                        b = sc.recv(1)
+                        if not b:
+                            raise AssertionError(f"EOF waiting for first MSG race (got {pre!r}, pub_errs={pub_errs})")
+                        pre += b
+                        if pre.endswith(b"\n"):
+                            for pl in pre.splitlines(True):
+                                if not pl.startswith(b"MSG race "):
+                                    raise AssertionError(f"unexpected line before first MSG race: {pl!r}")
+                            saw_msg = True
+                    if not first_pubok.wait(timeout=3.0):
+                        raise AssertionError(f"timed out waiting for first PUBOK before QUIT (pub_errs={pub_errs})")
+                    quit_sent.set()
                     sc.sendall(b"QUIT\n")
-                    chunks = []
+                    chunks = [pre]
                     while True:
                         buf = sc.recv(65536)
                         if not buf:
@@ -1069,11 +1101,14 @@ def verify_pubsub_adversarial():
                         chunks.append(buf)
                     stop.set()
                     t.join(timeout=2.0)
+                check(t.is_alive(), False)
+                check(pub_errs, [])
+                check(pub_ok_count[0] >= 1, True)
                 lines = b"".join(chunks).splitlines(True)
-                bye_cnt = lines.count(b"BYE\n")
-                check(bye_cnt <= 1, True)
-                if bye_cnt == 1:
-                    check(lines[-1], b"BYE\n")
+                check(lines.count(b"BYE\n"), 1)
+                check(lines[-1], b"BYE\n")
+                check(len(lines) >= 2, True)
+                check(all(ln.startswith(b"MSG race ") for ln in lines[:-1]), True)
                 check(ns[0][1].wait(timeout=3.0), 0)
                 for p in (cps[1], cps[2]):
                     with socket.create_connection(("127.0.0.1", p), timeout=3) as qc, qc.makefile("rb") as qf:
@@ -1084,6 +1119,29 @@ def verify_pubsub_adversarial():
                 stop.set()
                 if any(p.poll() is None for _, p, *_ in ns):
                     run_one.wait_and_rss(ns, timeout=0)
+
+    # Standalone stopped-reader QUIT bounded timeout test (<= 2.5s clean exit rc=0).
+    with tempfile.TemporaryDirectory(prefix="nb_ps_stall_q_") as tmp:
+        cps, ns = launch_ps_cluster(tmp, workers=4)
+        try:
+            with ExitStack() as stack:
+                slow, pub, _ = fill_slow_sub_until_backpressured(cps[0])
+                stack.callback(slow.close)
+                stack.callback(pub.close)
+                t_q = time.monotonic()
+                slow.settimeout(2.5)
+                slow.sendall(b"QUIT\n")
+                check(ns[0][1].wait(timeout=2.5), 0)
+                elapsed_q = time.monotonic() - t_q
+                check(elapsed_q <= 2.5, True)
+                for p in (cps[1], cps[2]):
+                    with socket.create_connection(("127.0.0.1", p), timeout=2.5) as qc, qc.makefile("rb") as qf:
+                        qc.sendall(b"QUIT\n")
+                        check(qf.readline(), b"BYE\n")
+                check([ns[1][1].wait(timeout=2.5), ns[2][1].wait(timeout=2.5)], [0, 0])
+        finally:
+            if any(p.poll() is None for _, p, *_ in ns):
+                run_one.wait_and_rss(ns, timeout=0)
 
     # P2-1 regression: 8193-byte and 16384-byte (incl. \n) PUB lines must return PUBOK.
     with tempfile.TemporaryDirectory(prefix="nb_ps_bigpub_") as tmp:

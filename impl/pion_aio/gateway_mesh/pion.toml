@@ -4,7 +4,7 @@ version = "0.1.0"
 
 [dependencies]
 wire = { path = "../wire" }
-aio = { git = "https://github.com/AFK-surf/pion-native.git", rev = "cca9177e970548b7a4c698d67d9f570317118436", subdir = "packages/aio" }
+aio = { git = "https://github.com/AFK-surf/pion-native.git", rev = "5299ae3233c00f5b2b4256cbf2cbf22cdb0e6c24", subdir = "packages/aio" }
 json = { git = "https://github.com/AFK-surf/pion", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/json" }
 
 [native]
