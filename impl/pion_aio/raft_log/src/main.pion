@@ -101,9 +101,9 @@ fn run_follower(io : aio::Io, l : aio::Listener, c : aio::Conn, crc_tab : ImmArr
         (true, idx, crc)
       })
       if !accepted {
-        o.str("NACK "); o.bytes(r.buf, s1 + 1, s2); o.byte(b' '); o.int(reply_idx); o.byte(b'\n')
+        out_str_fast(o, "NACK "); o.bytes(r.buf, s1 + 1, s2); o.byte(b' '); o.int(reply_idx); o.byte(b'\n')
       } else {
-        o.str("ACK "); o.bytes(r.buf, s1 + 1, s2); o.byte(b' '); o.int(reply_idx); o.byte(b' '); o.hex(crc, 8); o.byte(b'\n')
+        out_str_fast(o, "ACK "); o.bytes(r.buf, s1 + 1, s2); o.byte(b' '); o.int(reply_idx); o.byte(b' '); o.hex(crc, 8); o.byte(b'\n')
       }
       if !o.flush(io, c) { io.close(c); return }
     } else if s1 > r.lo && wire::eq_str(r.buf, r.lo, s1, "SYNC") {
@@ -113,10 +113,10 @@ fn run_follower(io : aio::Io, l : aio::Listener, c : aio::Conn, crc_tab : ImmArr
         apply_up_to(fs, commit_idx.min(fs.last_idx))
         (fs.last_idx, fs.applied_idx, fs.state_hash)
       })
-      o.str("STATE "); o.int(li); o.byte(b' '); o.int(ai); o.byte(b' '); o.hex(sh, 14); o.byte(b'\n')
+      out_str_fast(o, "STATE "); o.int(li); o.byte(b' '); o.int(ai); o.byte(b' '); o.hex(sh, 14); o.byte(b'\n')
       if !o.flush(io, c) { io.close(c); return }
     } else if wire::eq_str(r.buf, r.lo, r.hi, "QUIT") {
-      o.str("BYE\n"); let _ = o.flush(io, c); io.close_listener(l); io.close(c); return
+      out_str_fast(o, "BYE\n"); let _ = o.flush(io, c); io.close_listener(l); io.close(c); return
     }
   }
   io.close(c)
@@ -316,7 +316,8 @@ fn leader_client(io : aio::Io, l : aio::Listener, c : aio::Conn, ld : Leader) ->
     if s1 > r.lo && wire::eq_str(r.buf, r.lo, s1, "PROP") {
       let s2 = wire::find_sp(r.buf, s1 + 1, r.hi)
       if s2 <= s1 + 1 { continue }
-      let req_id = r.buf.view(s1 + 1, s2).to_string()
+      let req_lo = s1 + 1
+      let req_hi = s2
       let op_lo = s2 + 1
       let op = r.buf.view(op_lo, r.hi).to_string()
       let (ok, w0, w1) = ld.core.with_lock(fn(core) {
@@ -329,7 +330,7 @@ fn leader_client(io : aio::Io, l : aio::Listener, c : aio::Conn, ld : Leader) ->
         core.waiters.set(idx, ch)
         let ab = core.ae_buf
         ab.reset()
-        ab.str("AE 1 ")
+        out_str_fast(ab, "AE 1 ")
         ab.int(idx)
         ab.byte(b' ')
         ab.int(prev)
@@ -346,7 +347,7 @@ fn leader_client(io : aio::Io, l : aio::Listener, c : aio::Conn, ld : Leader) ->
       match io.take(ch) {
         Ok(Some(res)) => {
           if !res.ok { break }
-          o.reset(); o.str("COMMIT "); o.str(req_id); o.byte(b' '); o.int(res.index); o.byte(b' '); o.hex(res.crc, 8); o.byte(b'\n')
+          o.reset(); out_str_fast(o, "COMMIT "); o.bytes(r.buf, req_lo, req_hi); o.byte(b' '); o.int(res.index); o.byte(b' '); o.hex(res.crc, 8); o.byte(b'\n')
           if !o.flush(io, c) { break }
         }
         _ => break

@@ -998,7 +998,115 @@ def verify_pubsub_adversarial():
         finally:
             if any(p.poll() is None for _, p, *_ in nodes):
                 run_one.wait_and_rss(nodes, timeout=0)
-    print("pion_aio pubsub_mesh real-RST, slow-sub QUIT, dead-peer no-PUBOK, frag/CRLF & QUIT OK")
+
+    # P1 regression: single sendall of 127/128/129 distinct SUBs + QUIT must deliver all SUBOKs + exactly 1 trailing BYE\n.
+    for wcnt, n_subs in ((1, 127), (1, 128), (1, 129), (4, 128)):
+        with tempfile.TemporaryDirectory(prefix=f"nb_ps_subq_{wcnt}_{n_subs}_") as tmp:
+            cps, ns = launch_ps_cluster(tmp, workers=wcnt)
+            try:
+                payload = "".join(f"SUB sq{i}\n" for i in range(n_subs)).encode() + b"QUIT\n"
+                with socket.create_connection(("127.0.0.1", cps[0]), timeout=5) as sc:
+                    sc.settimeout(5)
+                    sc.sendall(payload)
+                    chunks = []
+                    while True:
+                        buf = sc.recv(65536)
+                        if not buf:
+                            break
+                        chunks.append(buf)
+                got_lines = b"".join(chunks).splitlines(True)
+                exp_lines = [f"SUBOK sq{i}\n".encode() for i in range(n_subs)] + [b"BYE\n"]
+                check(got_lines, exp_lines)
+                check(ns[0][1].wait(timeout=3.0), 0)
+                for p in (cps[1], cps[2]):
+                    with socket.create_connection(("127.0.0.1", p), timeout=3) as qc, qc.makefile("rb") as qf:
+                        qc.sendall(b"QUIT\n")
+                        check(qf.readline(), b"BYE\n")
+                check([ns[1][1].wait(timeout=3.0), ns[2][1].wait(timeout=3.0)], [0, 0])
+            finally:
+                if any(p.poll() is None for _, p, *_ in ns):
+                    run_one.wait_and_rss(ns, timeout=0)
+
+    # P1 regression: concurrent publisher during subscriber QUIT -> <= 1 BYE\n and zero MSG lines after BYE\n.
+    import threading
+    for _ in range(3):
+        with tempfile.TemporaryDirectory(prefix="nb_ps_pubq_") as tmp:
+            cps, ns = launch_ps_cluster(tmp, workers=4)
+            stop = threading.Event()
+            def pub_loop(port):
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=3) as ps, ps.makefile("rb") as pf:
+                        ps.settimeout(1.0)
+                        seq = 1
+                        while not stop.is_set():
+                            ps.sendall(f"PUB race {seq} 0 1000 hi\n".encode())
+                            ln = pf.readline()
+                            if not ln:
+                                break
+                            seq += 1
+                except OSError:
+                    pass
+            try:
+                with socket.create_connection(("127.0.0.1", cps[0]), timeout=5) as sc:
+                    sc.settimeout(5)
+                    sc.sendall(b"SUB race\n")
+                    subok = b""
+                    while not subok.endswith(b"\n"):
+                        b = sc.recv(1)
+                        if not b:
+                            raise AssertionError("EOF waiting for SUBOK race")
+                        subok += b
+                    check(subok, b"SUBOK race\n")
+                    t = threading.Thread(target=pub_loop, args=(cps[0],), daemon=True)
+                    t.start()
+                    time.sleep(0.02)
+                    sc.sendall(b"QUIT\n")
+                    chunks = []
+                    while True:
+                        buf = sc.recv(65536)
+                        if not buf:
+                            break
+                        chunks.append(buf)
+                    stop.set()
+                    t.join(timeout=2.0)
+                lines = b"".join(chunks).splitlines(True)
+                bye_cnt = lines.count(b"BYE\n")
+                check(bye_cnt <= 1, True)
+                if bye_cnt == 1:
+                    check(lines[-1], b"BYE\n")
+                check(ns[0][1].wait(timeout=3.0), 0)
+                for p in (cps[1], cps[2]):
+                    with socket.create_connection(("127.0.0.1", p), timeout=3) as qc, qc.makefile("rb") as qf:
+                        qc.sendall(b"QUIT\n")
+                        check(qf.readline(), b"BYE\n")
+                check([ns[1][1].wait(timeout=3.0), ns[2][1].wait(timeout=3.0)], [0, 0])
+            finally:
+                stop.set()
+                if any(p.poll() is None for _, p, *_ in ns):
+                    run_one.wait_and_rss(ns, timeout=0)
+
+    # P2-1 regression: 8193-byte and 16384-byte (incl. \n) PUB lines must return PUBOK.
+    with tempfile.TemporaryDirectory(prefix="nb_ps_bigpub_") as tmp:
+        cps, ns = launch_ps_cluster(tmp, workers=2)
+        try:
+            with socket.create_connection(("127.0.0.1", cps[0]), timeout=5) as pub, pub.makefile("rb") as pf:
+                pub.settimeout(5)
+                for mid, total in ((1, 8193), (2, 16384)):
+                    prefix = f"PUB bigt {mid} 0 1000 ".encode()
+                    line = prefix + b"A" * (total - len(prefix) - 1) + b"\n"
+                    check(len(line), total)
+                    pub.sendall(line)
+                    check(pf.readline(), f"PUBOK {mid}\n".encode())
+            for p in cps:
+                with socket.create_connection(("127.0.0.1", p), timeout=3) as qc, qc.makefile("rb") as qf:
+                    qc.sendall(b"QUIT\n")
+                    check(qf.readline(), b"BYE\n")
+            check([p.wait(timeout=3.0) for _, p, *_ in ns], [0, 0, 0])
+        finally:
+            if any(p.poll() is None for _, p, *_ in ns):
+                run_one.wait_and_rss(ns, timeout=0)
+
+    print("pion_aio pubsub_mesh real-RST, slow-sub QUIT, dead-peer no-PUBOK, sub-127/128/129+QUIT, pub+QUIT race, 8193/16384B PUB, frag/CRLF & QUIT OK")
 
 
 @contextmanager
