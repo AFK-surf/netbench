@@ -606,7 +606,7 @@ def verify_pool_backend():
                                    ["backend", str(bport), "4", str(bready), "0"], 4, Path(tmp))
         pport, = run_one.alloc_ports(1)
         pready = Path(tmp) / "p.ready"
-        pnode = run_one.spawn_node("backend", "pion", "gateway_mesh",
+        pnode = run_one.spawn_node("pion_backend", "pion", "gateway_mesh",
                                    ["backend", str(pport), "4", str(pready)], 4, Path(tmp))
         try:
             run_one.wait_file(bready, procs=[bnode[:2]])
@@ -1247,6 +1247,17 @@ def verify_raft_determinism(runtimes):
     print(f"raft_log deterministic 50-op CRC32/FNV-1a match ({exp_sh}) across {runtimes} OK")
 
 
+def _expect_raft_quit(f1, f2):
+    """Consume expected Raft AE/QUIT lines with bounded reads (fail fast on EOF)."""
+    check(f1.readline(), b"QUIT\n")
+    for exp in (b"1", b"2", b"3", b"4"):
+        line = f2.readline()
+        check(bool(line), True)
+        p = line.split()
+        check(len(p) >= 3 and (p[0], p[2]) == (b"AE", exp), True)
+    check(f2.readline(), b"QUIT\n")
+
+
 def verify_raft_adversarial():
     """Verify P1-1 (jump/dup NACK), P2-4 (flush before bad line), P2-3 (reconnect state), P1-2 (dead followers), P1-3 (concurrent STAT)."""
     # 1. Follower: P1-1 jump & dup, P2-4 flush-before-continue, P2-3 reconnect persistence, frag/CRLF, QUIT.
@@ -1406,6 +1417,81 @@ def verify_raft_adversarial():
             check(lnode[1].wait(timeout=3.0), 0)
         finally:
             run_one.wait_and_rss([lnode], timeout=0.1)
+
+    # 4b. Leader P1-1 (V9 immediate per-ACK): single-write 2 ACKs AND split-packet 2 ACKs.
+    with tempfile.TemporaryDirectory(prefix="nb_rf_2ack_") as tmp, ExitStack() as stack:
+        l1 = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
+        l2 = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
+        l1.settimeout(3); l2.settimeout(3)
+        lport, = run_one.alloc_ports(1)
+        lready = Path(tmp) / "l.ready"
+        lnode = run_one.spawn_node("leader", "pion_aio", "raft_log",
+                                   ["leader", str(lport), "2", str(lready), str(l1.getsockname()[1]), str(l2.getsockname()[1])], 2, Path(tmp))
+        try:
+            run_one.wait_file(lready, procs=[lnode[:2]])
+            c1 = stack.enter_context(l1.accept()[0])
+            c2 = stack.enter_context(l2.accept()[0])
+            c1.settimeout(3); c2.settimeout(3)
+            f1 = stack.enter_context(c1.makefile("rb"))
+            f2 = stack.enter_context(c2.makefile("rb"))
+            p1 = stack.enter_context(socket.create_connection(("127.0.0.1", lport), timeout=3))
+            p2 = stack.enter_context(socket.create_connection(("127.0.0.1", lport), timeout=3))
+            p1.settimeout(3); p2.settimeout(3)
+            p1f = stack.enter_context(p1.makefile("rb"))
+            p2f = stack.enter_context(p2.makefile("rb"))
+            crcs = {i: zlib.crc32(f"{i}:op{i}".encode()) & 0xFFFFFFFF for i in range(1, 5)}
+            # Single-write 2 ACKs (protocol commit check; per-ACK invocation enforced by source & static guard).
+            p1.sendall(b"PROP 1 op1\n")
+            ae1 = f1.readline().split()
+            p2.sendall(b"PROP 2 op2\n")
+            ae2 = f1.readline().split()
+            check((ae1[0], ae1[2], ae2[0], ae2[2]), (b"AE", b"1", b"AE", b"2"))
+            c1.sendall(f"ACK 1 1 {crcs[1]:08x}\nACK 1 2 {crcs[2]:08x}\n".encode())
+            check(p1f.readline(), f"COMMIT 1 1 {crcs[1]:08x}\n".encode())
+            check(p2f.readline(), f"COMMIT 2 2 {crcs[2]:08x}\n".encode())
+            # Split-packet 2 ACKs (first must commit before second ACK is sent).
+            p1.sendall(b"PROP 3 op3\n")
+            ae3 = f1.readline().split()
+            p2.sendall(b"PROP 4 op4\n")
+            ae4 = f1.readline().split()
+            check((ae3[0], ae3[2], ae4[0], ae4[2]), (b"AE", b"3", b"AE", b"4"))
+            c1.sendall(f"ACK 1 3 {crcs[3]:08x}\n".encode())
+            check(p1f.readline(), f"COMMIT 3 3 {crcs[3]:08x}\n".encode())
+            c1.sendall(f"ACK 1 4 {crcs[4]:08x}\n".encode())
+            check(p2f.readline(), f"COMMIT 4 4 {crcs[4]:08x}\n".encode())
+            # Clean QUIT with bounded AE/QUIT assertions (never loops on EOF).
+            with socket.create_connection(("127.0.0.1", lport), timeout=3) as qs, qs.makefile("rb") as qf:
+                qs.sendall(b"QUIT\n")
+                _expect_raft_quit(f1, f2)
+                c1.sendall(b"BYE\n")
+                c2.sendall(b"BYE\n")
+                check(qf.readline(), b"BYE\n")
+            check(lnode[1].wait(timeout=3.0), 0)
+        finally:
+            run_one.wait_and_rss([lnode], timeout=0.1)
+
+    # 4c. Ensure _expect_raft_quit fails immediately on early EOF at every read position.
+    f2_lines = [b"AE 1 1 x\n", b"AE 1 2 x\n", b"AE 1 3 x\n", b"AE 1 4 x\n", b"QUIT\n"]
+    for stop_at in range(6):
+        with ExitStack() as stack:
+            r1, w1 = socket.socketpair()
+            r2, w2 = socket.socketpair()
+            for s in (r1, w1, r2, w2):
+                stack.enter_context(s)
+                s.settimeout(1)
+            if stop_at > 0:
+                w1.sendall(b"QUIT\n")
+                w2.sendall(b"".join(f2_lines[:stop_at - 1]))
+            w1.close()
+            w2.close()
+            rf1 = stack.enter_context(r1.makefile("rb"))
+            rf2 = stack.enter_context(r2.makefile("rb"))
+            try:
+                _expect_raft_quit(rf1, rf2)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError(f"_expect_raft_quit accepted early EOF at step {stop_at}")
 
     # 5. Unit tests for run_one.validate_raft_stat.
     good = "STATE 10 000000811c9dc5 f1=[STATE 10 10 000000811c9dc5] f2=[STATE 10 10 000000811c9dc5]"
@@ -1602,6 +1688,148 @@ def verify_daily_charts_validation():
     print("gen_daily_charts.py validation rules & E2E JSONL checks OK")
 
 
+def verify_banner_and_gateway_guards():
+    """Cover run_one.validate_aio_banner counterexamples plus gateway_mesh P3-3 and P2-5."""
+    v = run_one.validate_aio_banner
+    ok_cases = [
+        ("shard0", "role=shard backend=fibers cores=4 check_every=0 reason=", 4, 0, "kv_cluster"),
+        ("shard", "role=shard backend=fibers cores=4 check_every=0 reason=", 4, 0, "kv_cluster"),
+        ("coord3", "role=coord backend=fibers cores=4 check_every=0 reason=", 4, 0, "kv_cluster"),
+        ("broker0", "role=broker backend=fibers cores=4 check_every=0 reason=", 4, 0, "pubsub_mesh"),
+        ("follower1", "role=follower backend=fibers cores=1 check_every=0 reason=", 4, 0, "raft_log"),
+        ("follower2", "role=follower backend=fibers cores=4 check_every=0 reason=", 4, 0, "raft_log"),
+        ("follower1", "role=follower backend=fibers cores=1 check_every=0 reason=", 4, 0, None),
+        ("leader", "role=leader backend=fibers cores=4 check_every=0 reason=", 4, 0, "raft_log"),
+        ("auth", "role=auth backend=fibers cores=4 check_every=0 reason=", 4, 0, "gateway_mesh"),
+        ("auth", "role=auth backend=fibers cores=4 lanes=4 check_every=0 reason=", 4, 0, "gateway_mesh"),
+        ("gateway", "role=gateway backend=fibers cores=4 check_every=0 reason=", 4, 0, "gateway_mesh"),
+        ("gateway", "role=gateway backend=fibers cores=4 lanes=4 check_every=0 reason=", 4, 0, "gateway_mesh_hol"),
+        ("backend0", "role=backend backend=fibers io_cores=1 compute_workers=4 check_every=0 mode=pool reason=", 4, 0, "gateway_mesh"),
+        ("backend1", "role=backend backend=fibers cores=4 check_every=32768 reason=", 4, 32768, "gateway_mesh"),
+    ]
+    bad_cases = [
+        # P2-1: nonzero check_every must never accept mode=pool.
+        ("backend0", "role=backend backend=fibers io_cores=1 compute_workers=4 check_every=0 mode=pool reason=", 4, 32768, "gateway_mesh"),
+        # P2-2: trailing fields in reason, duplicate reason, multiline, unknown key, digit role, cross-scenario/unknown role.
+        ("shard0", "role=shard backend=fibers cores=4 check_every=0 reason= cores=1", 4, 0, "kv_cluster"),
+        ("shard0", "role=shard backend=fibers cores=4 check_every=0 reason=ok reason=", 4, 0, "kv_cluster"),
+        ("follower1", "role=follower backend=fibers cores=1 check_every=0 reason= lanes=4", 4, 0, "raft_log"),
+        ("backend0", "role=backend backend=fibers io_cores=1 compute_workers=4 check_every=0 mode=pool reason= extra=1", 4, 0, "gateway_mesh"),
+        ("shard0", "role=shard backend=fibers cores=4 check_every=0 reason=\nextra", 4, 0, "kv_cluster"),
+        ("shard0", "role=shard backend=fibers cores=4 check_every=0 reason=\rextra", 4, 0, "kv_cluster"),
+        ("shard0", "role=shard0 backend=fibers cores=4 check_every=0 reason=", 4, 0, "kv_cluster"),
+        ("broker0", "role=broker0 backend=fibers cores=4 check_every=0 reason=", 4, 0, "pubsub_mesh"),
+        ("leader", "role=leader backend=fibers cores=4 check_every=0 reason=", 4, 0, "kv_cluster"),
+        ("shard0", "role=shard backend=fibers cores=4 check_every=0 reason=", 4, 0, "gateway_mesh"),
+        ("fake0", "role=fake backend=fibers cores=4 check_every=0 reason=", 4, 0, None),
+        ("shard0", "role=shard backend=fibers cores=4 check_every=0 foo=bar reason=", 4, 0, "kv_cluster"),
+        ("shard0", "role=shard backend=fibers cores=4 cores=4 check_every=0 reason=", 4, 0, "kv_cluster"),
+        ("broker0", "role=broker backend=fibers cores=4 lanes=4 check_every=0 reason=", 4, 0, "pubsub_mesh"),
+        ("backend0", "role=backend backend=fibers io_cores=1 compute_workers=4 check_every=0 mode=pool lanes=4 reason=", 4, 0, "gateway_mesh"),
+        ("gateway", "role=gateway backend=fibers cores=4 lanes=2 check_every=0 reason=", 4, 0, "gateway_mesh"),
+        ("gateway", "role=gateway backend=fibers cores=4 lanes=4 check_every=0 reason=epoll, since ...", 4, 0, "gateway_mesh"),
+        ("gateway", "role=gateway backend=uring cores=4 lanes=4 check_every=0 reason=", 4, 0, "gateway_mesh"),
+    ]
+    for args in ok_cases:
+        check(v(*args), True)
+    for args in bad_cases:
+        check(v(*args), False)
+
+    # P3-3: auth must reject extra upstream port arguments (rc=2).
+    with tempfile.TemporaryDirectory(prefix="nb_gw_auth_args_") as tmp:
+        aport, = run_one.alloc_ports(1)
+        rc = subprocess.run(
+            [str(run_one.sut_binary_path("pion_aio", "gateway_mesh")),
+             "auth", str(aport), "4", str(Path(tmp) / "a.ready"), "1", "2", "3"],
+            capture_output=True, text=True, timeout=10,
+        ).returncode
+        check(rc, 2)
+
+    # P3-2: aio_info must enforce io_uring_fds == lanes when banner declares lanes=<N>.
+    with tempfile.TemporaryDirectory(prefix="nb_aio_lanes_") as td:
+        err_path = Path(td) / "auth.err"
+        err_path.write_text("role=auth backend=fibers cores=4 lanes=4 check_every=0 reason=\n")
+        class _FakeWrap:
+            pid = 99999
+        class _FakeErr:
+            name = str(err_path)
+        proc_dir = Path(td) / "proc" / "99999" / "task" / "99999"
+        proc_dir.mkdir(parents=True)
+        (proc_dir / "children").write_text("88888\n")
+        fd_dir = Path(td) / "proc" / "88888" / "fd"
+        fd_dir.mkdir(parents=True)
+        os.symlink("anon_inode:[io_uring]", fd_dir / "0")
+        orig_path = run_one.Path
+        def _fake_path(p):
+            s = str(p)
+            return orig_path(str(Path(td) / s.lstrip("/"))) if s.startswith("/proc/") else orig_path(p)
+        run_one.Path = _fake_path
+        try:
+            try:
+                run_one.aio_info([("auth", _FakeWrap(), None, _FakeErr(), None)], 4, 0, scenario="gateway_mesh")
+                raise AssertionError("aio_info accepted 1 ring for lanes=4")
+            except RuntimeError:
+                pass
+            for i in range(1, 4):
+                os.symlink("anon_inode:[io_uring]", fd_dir / str(i))
+            res = run_one.aio_info([("auth", _FakeWrap(), None, _FakeErr(), None)], 4, 0, scenario="gateway_mesh")
+            check(res["auth"]["io_uring_fds"], 4)
+        finally:
+            run_one.Path = orig_path
+
+    # P2-5: partial /shutdown failure (auth BYEs, b0 closes) must NOT reply BYE and MUST close all listeners.
+    with tempfile.TemporaryDirectory(prefix="nb_gw_sd_") as tmp, ExitStack() as stack:
+        listeners = [stack.enter_context(socket.create_server(("127.0.0.1", 0))) for _ in range(3)]
+        for ls in listeners:
+            ls.settimeout(3)
+        gport, = run_one.alloc_ports(1)
+        gready = Path(tmp) / "gw.ready"
+        gnode = run_one.spawn_node(
+            "gateway", "pion_aio", "gateway_mesh",
+            ["gateway", str(gport), "4", str(gready), *(str(s.getsockname()[1]) for s in listeners)],
+            4, Path(tmp),
+        )
+        try:
+            run_one.wait_file(gready, procs=[gnode[:2]])
+            peers = []
+            for ls in listeners:
+                row = []
+                for _ in range(4):
+                    ps = stack.enter_context(ls.accept()[0])
+                    ps.settimeout(3)
+                    row.append(ps)
+                peers.append(row)
+            with socket.create_connection(("127.0.0.1", gport), timeout=5) as c:
+                c.sendall(b"POST /shutdown HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n")
+                r_auth, _, _ = select.select(peers[0], [], [], 3)
+                check(bool(r_auth), True)
+                ap = r_auth[0].makefile("rb").readline().split()
+                check(ap[0], b"QUIT")
+                r_auth[0].sendall(b"BYE " + ap[1] + b"\n")
+                r_b0, _, _ = select.select(peers[1], [], [], 3)
+                check(bool(r_b0), True)
+                bp = r_b0[0].makefile("rb").readline().split()
+                check(bp[0], b"QUIT")
+                r_b0[0].close()
+                r_b1, _, _ = select.select(peers[2], [], [], 3)
+                check(bool(r_b1), True)
+                b1p = r_b1[0].makefile("rb").readline().split()
+                check(b1p[0], b"QUIT")
+                r_b1[0].sendall(b"BYE " + b1p[1] + b"\n")
+                resp = http.client.HTTPResponse(c)
+                resp.begin()
+                body = resp.read()
+                check(resp.status, 502)
+                check(b"BYE" not in body, True)
+            check(gnode[1].wait(timeout=5), 0)
+            # Port must be immediately rebindable after partial shutdown.
+            with socket.create_server(("127.0.0.1", gport)):
+                pass
+        finally:
+            run_one.wait_and_rss([gnode], timeout=0.1)
+    print(f"banner validator ({len(ok_cases)} ok / {len(bad_cases)} bad), aio_info lanes guard, auth args guard & partial /shutdown OK")
+
+
 def verify_no_reply_coalescing():
     """Static guard preventing accidental reintroduction of V9-disallowed reply/ACK coalescing."""
     forbidden = ("(!r.has_line(", "flush_if_tail", "max_ack", "done_ch.try_drain")
@@ -1613,9 +1841,21 @@ def verify_no_reply_coalescing():
         for pat in forbidden:
             if pat in text:
                 hits.append(f"{pkg}: {pat}")
+    raft_text = (ROOT / "impl/pion_aio/raft_log/src/main.pion").read_text(encoding="utf-8")
+    for pat in ("has_line", "pending_ack", "max_ack"):
+        if pat in raft_text:
+            hits.append(f"raft_log: {pat}")
+    start_fr = raft_text.find("fn follower_reader(")
+    end_fr = raft_text.find("\nfn ", start_fr + 1)
+    fr_body = raft_text[start_fr:end_fr] if start_fr >= 0 and end_fr > start_fr else ""
+    ack_start = fr_body.find('wire::eq_str(r.buf, r.lo, s1, "ACK")')
+    ack_end = fr_body.find("} else if", ack_start)
+    ack_branch = fr_body[ack_start:ack_end] if ack_start >= 0 and ack_end > ack_start else ""
+    if "on_ack(ld, fid, idx, wakes)" not in ack_branch:
+        hits.append("raft_log: ACK branch missing direct on_ack(ld, fid, idx, wakes) call")
     if hits:
         raise AssertionError(f"disallowed reply/ACK coalescing patterns found: {', '.join(hits)}")
-    print("pion_aio static V9 fairness guard OK (4 packages clean)")
+    print("pion_aio static V9 fairness guard OK (4 packages clean, raft ACK direct on_ack)")
 
 
 if __name__ == "__main__":
@@ -1632,6 +1872,7 @@ if __name__ == "__main__":
         verify_pubsub(runtime)
         verify_raft(runtime)
         verify_gateway(runtime, 0)
+    verify_banner_and_gateway_guards()
     verify_raft_determinism(runtimes)
     verify_pubsub_adversarial()
     verify_raft_adversarial()

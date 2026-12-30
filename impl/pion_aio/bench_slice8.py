@@ -13,6 +13,7 @@ Supports:
 import argparse
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
+from decimal import Decimal
 import json
 import math
 import os
@@ -126,32 +127,10 @@ def metric_key(scenario: str) -> str:
     return "qps"
 
 
-def read_aio_audit(nodes, workers: int) -> tuple[dict, int]:
-    info = {}
-    min_rings = None
-    for name, wrapper, _, err, _ in nodes:
-        pid = wrapper.pid
-        child, = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
-        rings = 0
-        for fd in Path(f"/proc/{child}/fd").iterdir():
-            try:
-                rings += os.readlink(fd) == "anon_inode:[io_uring]"
-            except FileNotFoundError:
-                continue
-        lines = Path(err.name).read_text(errors="replace").splitlines()
-        if not lines:
-            raise RuntimeError(f"{name}: missing aio stderr banner")
-        line = lines[0]
-        pool_banner = (
-            name.startswith("backend")
-            and f" backend=fibers io_cores=1 compute_workers={workers} check_every=0 mode=pool " in line
-        )
-        std_banner = f" backend=fibers cores={workers} check_every=0 " in line
-        if rings < 1 or (not pool_banner and not std_banner) or "epoll" in line.lower():
-            raise RuntimeError(f"{name}: unexpected aio state (rings={rings}, banner={line!r})")
-        info[name] = {"io_info": line, "io_uring_fds": rings}
-        min_rings = rings if min_rings is None else min(min_rings, rings)
-    return info, (min_rings or 0)
+def read_aio_audit(nodes, workers: int, scenario: str | None = None) -> tuple[dict, int]:
+    info = run_one.aio_info(nodes, workers, 0, scenario=scenario)
+    min_rings = min((d["io_uring_fds"] for d in info.values()), default=0)
+    return info, min_rings
 
 
 def spawn_binary(name: str, runtime: str, binary: Path, args: list[str], workers: int,
@@ -301,7 +280,7 @@ def run_single(spec: dict, workers: int) -> dict:
                 aio_nodes = None
                 min_rings = None
                 if runtime == "pion_aio":
-                    aio_nodes, min_rings = read_aio_audit(nodes, workers)
+                    aio_nodes, min_rings = read_aio_audit(nodes, workers, scenario=scenario)
 
                 harness_sha = run_one.sha256_file(harness_bin)
                 exec_hcmd = (["taskset", "-c", harness_pin] + hcmd) if harness_pin is not None else hcmd
@@ -520,7 +499,7 @@ def execute_plan(plan: list[dict], out_path: Path, workers: int, max_busy: float
                     raise ValueError(
                         f"resume mismatch at row {idx} field {k}: {got_v!r} != {exp_v!r}. {hint}"
                     )
-            if row.get("errors") != 0 or not (0.0 <= float(row.get("cpu_before_pct", 999.0)) < max_busy):
+            if type(row.get("errors")) is not int or row.get("errors") != 0 or not (0.0 <= float(row.get("cpu_before_pct", 999.0)) < max_busy):
                 raise ValueError(f"resume row {idx} failed gate/error check. {hint}")
 
     total = len(plan)
@@ -573,6 +552,27 @@ def _paired_stats(rows_a: list[dict], rows_b: list[dict], mk: str) -> tuple[floa
     return med_ratio, median(paired), wins, len(rounds)
 
 
+def _is_valid_cpulist(s: object) -> bool:
+    if not isinstance(s, str) or not re.fullmatch(r"\d+(-\d+)?(,\d+(-\d+)?)*", s):
+        return False
+    for part in s.split(","):
+        if "-" in part:
+            lo, hi = part.split("-", 1)
+            if int(lo) > int(hi):
+                return False
+    return True
+
+
+def _check_decimal_rate(count: int, elapsed_s: float | int, rate: float | int) -> bool:
+    t_d = Decimal(str(elapsed_s))
+    v_d = Decimal(str(rate))
+    lo_t = max(Decimal("0"), t_d - Decimal("0.00005"))
+    lo_v = max(Decimal("0"), v_d - Decimal("0.05"))
+    hi_t = t_d + Decimal("0.00005")
+    hi_v = v_d + Decimal("0.05")
+    return lo_t * lo_v <= Decimal(count) <= hi_t * hi_v
+
+
 def summarize_and_validate(jsonl_path: Path) -> None:
     rows = [json.loads(l) for l in jsonl_path.read_text(encoding="utf-8").splitlines() if l.strip()]
     if not rows:
@@ -595,7 +595,9 @@ def summarize_and_validate(jsonl_path: Path) -> None:
     aio_revs_by_var = defaultdict(set)
     sut_shas = defaultdict(set)
     harness_shas = defaultdict(set)
+    built_bytes = defaultdict(set)
     stripped_bytes = defaultdict(set)
+    normal_cpusets = set()
     total_aio_nodes = 0
     for i, r in enumerate(rows):
         sc, reg, rd, var, rt = r["scenario"], r["regime"], r["round"], r["variant"], r["runtime"]
@@ -617,28 +619,153 @@ def summarize_and_validate(jsonl_path: Path) -> None:
         if not isinstance(gss, (int, float)) or isinstance(gss, bool) or not math.isfinite(gss) or gss <= 0:
             raise ValueError(f"row {i} ({key}): invalid gate_sample_s={gss!r}")
         gate_sample_set.add(float(gss))
-        if r.get("errors") != 0:
-            raise ValueError(f"row {i} ({key}): errors={r.get('errors')}")
-        if not (0.0 <= float(r.get("cpu_before_pct", -1.0)) < 30.0):
-            raise ValueError(f"row {i} ({key}): cpu_before_pct={r.get('cpu_before_pct')} >= 30%")
+        if type(r.get("errors")) is not int or r.get("errors") != 0:
+            raise ValueError(f"row {i} ({key}): errors={r.get('errors')!r}")
+        cb = r.get("cpu_before_pct")
+        ca = r.get("cpu_after_pct")
+        if not isinstance(cb, (int, float)) or isinstance(cb, bool) or not math.isfinite(cb) or not (0.0 <= float(cb) < 30.0):
+            raise ValueError(f"row {i} ({key}): cpu_before_pct={cb!r} out of [0, 30)")
+        if not isinstance(ca, (int, float)) or isinstance(ca, bool) or not math.isfinite(ca) or not (0.0 <= float(ca) <= 100.0):
+            raise ValueError(f"row {i} ({key}): cpu_after_pct={ca!r} out of [0, 100]")
+        if "cpu_during_pct" in r:
+            cd = r.get("cpu_during_pct")
+            if not isinstance(cd, (int, float)) or isinstance(cd, bool) or not math.isfinite(cd) or not (0.0 <= float(cd) <= 100.0):
+                raise ValueError(f"row {i} ({key}): cpu_during_pct={cd!r} out of [0, 100]")
+        cu_obj = r.get("cluster_usage")
+        if not isinstance(cu_obj, dict):
+            raise ValueError(f"row {i} ({key}): missing cluster_usage")
+        for uf in ("ru_utime", "ru_stime"):
+            uv = cu_obj.get(uf)
+            if not isinstance(uv, (int, float)) or isinstance(uv, bool) or not math.isfinite(uv) or uv < 0.0:
+                raise ValueError(f"row {i} ({key}): invalid cluster_usage.{uf}={uv!r}")
+        for cf in ("ru_nvcsw", "ru_nivcsw"):
+            cv = cu_obj.get(cf)
+            if type(cv) is not int or cv < 0:
+                raise ValueError(f"row {i} ({key}): invalid cluster_usage.{cf}={cv!r}")
         roles = expected_roles(sc)
         exp_count = EXPECTED_NODE_COUNTS[sc]
         if len(roles) != exp_count:
             raise ValueError(f"row {i} ({key}): internal role count mismatch {len(roles)} != {exp_count}")
-        if r.get("node_exit") != dict.fromkeys(roles, 0):
-            raise ValueError(f"row {i} ({key}): bad node_exit={r.get('node_exit')}")
+        ne = r.get("node_exit")
+        if (
+            not isinstance(ne, dict)
+            or set(ne) != roles
+            or any(type(v) is not int or v != 0 for v in ne.values())
+        ):
+            raise ValueError(f"row {i} ({key}): bad node_exit={ne!r}")
         rss = r.get("node_rss_kb", {})
-        if set(rss) != roles or min(rss.values()) <= 0 or sum(rss.values()) != r.get("total_rss_kb"):
+        tot_rss_kb = r.get("total_rss_kb")
+        tot_rss_mb = r.get("total_rss_mb")
+        if (
+            not isinstance(rss, dict)
+            or set(rss) != roles
+            or any(type(v) is not int or v <= 0 for v in rss.values())
+            or type(tot_rss_kb) is not int
+            or sum(rss.values()) != tot_rss_kb
+            or not isinstance(tot_rss_mb, (int, float))
+            or isinstance(tot_rss_mb, bool)
+            or not math.isfinite(tot_rss_mb)
+            or abs(float(tot_rss_mb) - round(tot_rss_kb / 1024.0, 2)) > 0.01
+        ):
             raise ValueError(f"row {i} ({key}): bad RSS fields")
         mk = metric_key(sc)
         mv = r.get(mk)
-        if not isinstance(mv, (int, float)) or not math.isfinite(mv) or mv <= 0:
-            raise ValueError(f"row {i} ({key}): bad {mk}={mv!r}")
+        elapsed_s = r.get("elapsed_s")
+        if (
+            not isinstance(mv, (int, float))
+            or isinstance(mv, bool)
+            or not math.isfinite(mv)
+            or mv <= 0
+            or not isinstance(elapsed_s, (int, float))
+            or isinstance(elapsed_s, bool)
+            or not math.isfinite(elapsed_s)
+            or elapsed_s <= 0
+        ):
+            raise ValueError(f"row {i} ({key}): bad {mk}={mv!r} / elapsed_s={elapsed_s!r}")
+        if sc == "kv_cluster":
+            cnt = r.get("reqs")
+            gets = r.get("gets")
+            puts = r.get("puts")
+            if (
+                type(r.get("conns")) is not int
+                or r.get("conns") != 256
+                or type(cnt) is not int
+                or cnt != 80000
+                or type(gets) is not int
+                or gets <= 0
+                or type(puts) is not int
+                or puts <= 0
+                or gets + puts != cnt
+                or not _check_decimal_rate(cnt, elapsed_s, mv)
+            ):
+                raise ValueError(f"row {i} ({key}): kv workload/throughput mismatch")
+            lat_fields = ("p50_us", "p99_us")
+        elif sc in ("gateway_mesh", "gateway_mesh_hol"):
+            cnt = r.get("reqs")
+            exp_reqs = 30000 if sc == "gateway_mesh" else 6000
+            fast_r = r.get("fast_reqs")
+            heavy_r = r.get("heavy_reqs")
+            if (
+                type(r.get("conns")) is not int
+                or r.get("conns") != 128
+                or type(cnt) is not int
+                or cnt != exp_reqs
+                or type(fast_r) is not int
+                or fast_r <= 0
+                or type(heavy_r) is not int
+                or heavy_r <= 0
+                or fast_r + heavy_r != cnt
+                or not _check_decimal_rate(cnt, elapsed_s, mv)
+            ):
+                raise ValueError(f"row {i} ({key}): gateway workload/throughput mismatch")
+            lat_fields = ("fast_p50_us", "fast_p99_us", "heavy_p99_us")
+        elif sc == "raft_log":
+            cnt = r.get("ops")
+            if (
+                type(r.get("conns")) is not int
+                or r.get("conns") != 64
+                or type(cnt) is not int
+                or cnt != 50000
+                or type(r.get("min_idx")) is not int
+                or r.get("min_idx") != 5001
+                or type(r.get("max_idx")) is not int
+                or r.get("max_idx") != EXPECTED_RAFT_FULL_IDX
+                or not _check_decimal_rate(cnt, elapsed_s, mv)
+            ):
+                raise ValueError(f"row {i} ({key}): raft ops/idx/throughput mismatch")
+            lat_fields = ("p50_us", "p99_us")
+        elif sc == "pubsub_mesh":
+            cnt = r.get("delivered")
+            local_c = r.get("local")
+            remote_c = r.get("remote")
+            if (
+                type(r.get("subs")) is not int
+                or r.get("subs") != 600
+                or type(r.get("published")) is not int
+                or r.get("published") != 12000
+                or type(local_c) is not int
+                or local_c != 120000
+                or type(remote_c) is not int
+                or remote_c != 240000
+                or type(cnt) is not int
+                or local_c + remote_c != cnt
+                or not _check_decimal_rate(cnt, elapsed_s, mv)
+            ):
+                raise ValueError(f"row {i} ({key}): pubsub published/subs/local/remote/throughput mismatch")
+            lat_fields = ("p50_us", "remote_p50_us", "remote_p99_us")
+        for lf in lat_fields:
+            lv = r.get(lf)
+            if not isinstance(lv, (int, float)) or isinstance(lv, bool) or not math.isfinite(lv) or lv < 0:
+                raise ValueError(f"row {i} ({key}): invalid latency {lf}={lv!r}")
         bin_app = run_one.impl_scenario_name(sc)
         sha = r.get("sut_binary_sha256", "")
         if not SHA256_RE.fullmatch(sha):
             raise ValueError(f"row {i} ({key}): invalid sut_binary_sha256={sha!r}")
         sut_shas[(var, bin_app)].add(sha)
+        sbb = r.get("sut_built_bytes")
+        if type(sbb) is not int or sbb <= 0:
+            raise ValueError(f"row {i} ({key}): invalid sut_built_bytes={sbb!r}")
+        built_bytes[(var, bin_app)].add(sbb)
         ssb = r.get("sut_stripped_bytes")
         if type(ssb) is not int or ssb <= 0:
             raise ValueError(f"row {i} ({key}): invalid sut_stripped_bytes={ssb!r}")
@@ -648,8 +775,14 @@ def summarize_and_validate(jsonl_path: Path) -> None:
             raise ValueError(f"row {i} ({key}): invalid harness_binary_sha256={hsha!r}")
         harness_shas[bin_app if sc != "gateway_mesh_hol" else "gateway_mesh"].add(hsha)
         if reg == "oversub4c":
-            if r.get("cluster_cpuset") != "0-3" or r.get("harness_cpuset") != "4-7" or r.get("burners_alive") != 4:
+            if r.get("cluster_cpuset") != "0-3" or r.get("harness_cpuset") != "4-7" or type(r.get("burners_alive")) is not int or r.get("burners_alive") != 4:
                 raise ValueError(f"row {i} ({key}): oversub4c audit mismatch")
+        else:
+            cc = r.get("cluster_cpuset")
+            hc = r.get("harness_cpuset")
+            if type(r.get("burners_alive")) is not int or r.get("burners_alive") != 0 or not _is_valid_cpulist(cc) or not _is_valid_cpulist(hc) or cc != hc:
+                raise ValueError(f"row {i} ({key}): normal regime audit mismatch")
+            normal_cpusets.add(cc)
         if rt in ("pion", "pion_aio"):
             pv = r.get("pionc_version", "")
             if not pv:
@@ -670,17 +803,31 @@ def summarize_and_validate(jsonl_path: Path) -> None:
                 raise ValueError(
                     f"row {i} ({key}): aio_nodes mismatch (expected {exp_count} roles {sorted(roles)}, got {an!r})"
                 )
-            if int(r.get("io_uring_fds", 0)) < 1:
-                raise ValueError(f"row {i} ({key}): io_uring_fds < 1")
+            node_min_rings = None
             for nname, nd in an.items():
                 if (
                     not isinstance(nd, dict)
-                    or int(nd.get("io_uring_fds", 0)) < 1
-                    or "backend=fibers" not in nd.get("io_info", "")
-                    or "epoll" in nd.get("io_info", "").lower()
+                    or type(nd.get("io_uring_fds")) is not int
+                    or nd.get("io_uring_fds", 0) < 1
+                    or not run_one.validate_aio_banner(nname, nd.get("io_info", ""), wpn, 0, scenario=sc)
                 ):
                     raise ValueError(f"row {i} ({key}): bad aio node {nname}: {nd}")
+                fds = nd["io_uring_fds"]
+                node_min_rings = fds if node_min_rings is None else min(node_min_rings, fds)
+                if var == "pion_aio_new" and aio_rev == "2c446ac5fa198d68ade2ddc1208d700e8de49dc1":
+                    flds = run_one._aio_banner_fields(nd["io_info"])
+                    if sc == "raft_log" and nname.startswith("follower") and (flds["cores"] != "1" or fds != 1):
+                        raise ValueError(f"row {i} ({key}): Wave 2 follower {nname} must run cores=1 with 1 io_uring fd")
+                    if sc in ("gateway_mesh", "gateway_mesh_hol"):
+                        if nname in ("auth", "gateway"):
+                            if flds.get("lanes") != str(wpn) or flds.get("cores") != str(wpn) or fds != wpn:
+                                raise ValueError(f"row {i} ({key}): Wave 2 {nname} must run lanes={wpn} with {wpn} io_uring fds")
+                        elif nname.startswith("backend"):
+                            if flds.get("mode") != "pool" or flds.get("io_cores") != "1" or flds.get("compute_workers") != str(wpn) or fds != 1:
+                                raise ValueError(f"row {i} ({key}): Wave 2 {nname} must run mode=pool with 1 io_uring fd")
                 total_aio_nodes += 1
+            if type(r.get("io_uring_fds")) is not int or r.get("io_uring_fds") != node_min_rings:
+                raise ValueError(f"row {i} ({key}): row io_uring_fds={r.get('io_uring_fds')!r} != node min {node_min_rings}")
         elif r.get("aio_nodes") is not None:
             raise ValueError(f"row {i} ({key}): unexpected aio_nodes for runtime={rt!r}")
         if sc == "pubsub_mesh":
@@ -708,6 +855,8 @@ def summarize_and_validate(jsonl_path: Path) -> None:
         raise ValueError(f"inconsistent workers_per_node across rows: {sorted(workers_set)}")
     if len(gate_sample_set) != 1:
         raise ValueError(f"inconsistent gate_sample_s across rows: {sorted(gate_sample_set)}")
+    if len(normal_cpusets) > 1:
+        raise ValueError(f"inconsistent normal cpuset across rows: {sorted(normal_cpusets)}")
     if len(pionc_versions) != 1:
         raise ValueError(f"inconsistent pionc_version across Pion variants: {sorted(pionc_versions)}")
     for k, shas in sut_shas.items():
@@ -719,6 +868,9 @@ def summarize_and_validate(jsonl_path: Path) -> None:
     for k, revs in aio_revs_by_var.items():
         if len(revs) != 1 or not next(iter(revs)):
             raise ValueError(f"inconsistent aio_rev for {k}: {sorted(revs)}")
+    for k, vals in built_bytes.items():
+        if len(vals) != 1:
+            raise ValueError(f"inconsistent sut_built_bytes for {k}: {sorted(vals)}")
     for k, vals in stripped_bytes.items():
         if len(vals) != 1:
             raise ValueError(f"inconsistent sut_stripped_bytes for {k}: {sorted(vals)}")

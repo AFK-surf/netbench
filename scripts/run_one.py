@@ -238,7 +238,128 @@ def rel_or_abs(path: Path) -> str:
         return str(path.resolve())
 
 
-def aio_info(nodes, workers: int, check_every: int) -> dict:
+_BAD_AIO_BACKENDS = ("epoll", "threads", "single")
+_ROLE_SCENARIO = {
+    "shard": "kv_cluster",
+    "coord": "kv_cluster",
+    "broker": "pubsub_mesh",
+    "follower": "raft_log",
+    "leader": "raft_log",
+    "auth": "gateway_mesh",
+    "backend": "gateway_mesh",
+    "gateway": "gateway_mesh",
+}
+
+
+def _aio_banner_fields(line: str) -> dict[str, str] | None:
+    if "\n" in line or "\r" in line:
+        return None
+    prefix, sep, reason = line.partition(" reason=")
+    if sep != " reason=":
+        return None
+    if "=" in reason:
+        return None
+    if any(bad in reason.lower() for bad in _BAD_AIO_BACKENDS):
+        return None
+    fields: dict[str, str] = {}
+    for tok in prefix.split():
+        if "=" not in tok:
+            return None
+        k, v = tok.split("=", 1)
+        if not k or not v or k == "reason" or k in fields:
+            return None
+        fields[k] = v
+    return fields
+
+
+def validate_aio_banner(
+    name: str,
+    line: str,
+    workers: int,
+    check_every: int = 0,
+    scenario: str | None = None,
+) -> bool:
+    """Validate a pion_aio node stderr banner; return True iff valid.
+
+    - Single line only, no duplicate keys, unique trailing ``reason=`` with no ``=`` inside,
+      and strictly ``backend=fibers`` with no epoll/threads/single fallback.
+    - Exact key set per mode, canonical role names (no digits in ``role=``), and strict
+      ``scenario`` <-> role mapping when ``scenario`` is provided.
+    - ``raft_log`` ``follower`` accepts ``cores=1`` (single-connection parity) or
+      ``cores=<workers>`` (legacy baseline); ``shard``/``coord``/``broker``/``leader``
+      require ``cores=<workers> check_every=0``.
+    - ``gateway_mesh`` accepts ``gateway``/``auth`` with ``cores=<workers> check_every=0``
+      (optionally with ``lanes=<workers>`` for ``share_port`` per-lane Fibers)
+      and ``backend`` with either ``io_cores=1 compute_workers=<workers> check_every=0 mode=pool``
+      (strictly requiring ``check_every == 0``) or legacy ``cores=<workers> check_every=<check_every>``.
+    """
+    if (
+        not isinstance(name, str)
+        or not isinstance(line, str)
+        or not line.strip()
+        or type(workers) is not int
+        or workers < 1
+        or type(check_every) is not int
+        or check_every < 0
+    ):
+        return False
+    if "\n" in line or "\r" in line:
+        return False
+    if any(bad in line.lower() for bad in _BAD_AIO_BACKENDS):
+        return False
+    fields = _aio_banner_fields(line)
+    if not fields:
+        return False
+    role = fields.get("role", "")
+    if role not in _ROLE_SCENARIO:
+        return False
+    if not re.fullmatch(rf"{re.escape(role)}\d*", name):
+        return False
+    if scenario is not None:
+        if scenario not in VALID_SCENARIOS:
+            return False
+        if impl_scenario_name(scenario) != _ROLE_SCENARIO[role]:
+            return False
+    if fields.get("backend") != "fibers":
+        return False
+
+    fkeys = set(fields)
+    if role == "backend":
+        if "mode" in fields:
+            return (
+                fkeys == {"role", "backend", "io_cores", "compute_workers", "check_every", "mode"}
+                and fields["mode"] == "pool"
+                and check_every == 0
+                and fields["io_cores"] == "1"
+                and fields["compute_workers"] == str(workers)
+                and fields["check_every"] == "0"
+            )
+        return (
+            fkeys == {"role", "backend", "cores", "check_every"}
+            and fields["cores"] == str(workers)
+            and fields["check_every"] == str(check_every)
+        )
+    if role == "follower":
+        return (
+            fkeys == {"role", "backend", "cores", "check_every"}
+            and fields["cores"] in ("1", str(workers))
+            and fields["check_every"] == "0"
+        )
+    if role in ("auth", "gateway") and "lanes" in fields:
+        return (
+            fkeys == {"role", "backend", "cores", "lanes", "check_every"}
+            and fields["cores"] == str(workers)
+            and fields["lanes"] == str(workers)
+            and fields["check_every"] == "0"
+        )
+    return (
+        fkeys == {"role", "backend", "cores", "check_every"}
+        and fields["cores"] == str(workers)
+        and fields["check_every"] == "0"
+    )
+
+
+def aio_info(nodes, workers: int, check_every: int, scenario: str | None = None) -> dict:
     """Verify the running Linux nodes before the timed part."""
     info = {}
     for name, wrapper, _, err, _ in nodes:
@@ -251,15 +372,16 @@ def aio_info(nodes, workers: int, check_every: int) -> dict:
                 rings += os.readlink(fd) == "anon_inode:[io_uring]"
             except FileNotFoundError:
                 continue  # A transient fd closed during enumeration.
-        line = Path(err.name).read_text().splitlines()[0]
+        lines = Path(err.name).read_text(errors="replace").splitlines()
+        if not lines:
+            raise RuntimeError(f"{name}: missing aio stderr banner")
+        line = lines[0]
         interval = check_every if name.startswith("backend") else 0
-        pool_banner = (
-            name.startswith("backend")
-            and interval == 0
-            and f" backend=fibers io_cores=1 compute_workers={workers} check_every=0 mode=pool " in line
-        )
-        if not rings or (not pool_banner and f" backend=fibers cores={workers} check_every={interval} " not in line):
-            raise RuntimeError(f"{name}: unexpected aio backend ({rings} rings, {line})")
+        if rings < 1 or not validate_aio_banner(name, line, workers, interval, scenario=scenario):
+            raise RuntimeError(f"{name}: unexpected aio backend ({rings} rings, {line!r})")
+        fields = _aio_banner_fields(line)
+        if fields and "lanes" in fields and rings != int(fields["lanes"]):
+            raise RuntimeError(f"{name}: expected {fields['lanes']} io_uring fds for lanes={fields['lanes']}, got {rings}")
         info[name] = {"io_info": line, "io_uring_fds": rings}
     return info
 
@@ -402,7 +524,7 @@ def run_scenario(scenario: str, runtime: str, workers: int = 4, quick: bool = Fa
                     )
 
                 if runtime == "pion_aio":
-                    backend_info = aio_info(nodes, workers, aio_check_every)
+                    backend_info = aio_info(nodes, workers, aio_check_every, scenario=scenario)
 
                 if not harness_bin.is_file():
                     raise FileNotFoundError(f"harness binary not found: {harness_bin}")

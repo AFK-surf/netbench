@@ -215,10 +215,11 @@ fn client_conn(io : aio::Io, c : aio::Conn, b : Broker) -> Unit {
   let mut sub_id = 0L
   let sub_topics : Array[String] = []
   let _ = io.group(fn(cg) {
-    let r = wire::reader(io, c, capacity=16384)
+    let r = wire::reader(io, c, capacity=512, max_line=16384)
     let o = wire::out(256)
     let mut tmp_opt : Option[wire::Out] = None
     let mut cache_opt : Option[TopicCache] = None
+    let mut pub_grown = false
     let mut sub_opt : Option[Sub] = None
     let mut done_opt : Option[Channel[Unit]] = None
     while r.line_range() {
@@ -307,8 +308,12 @@ fn client_conn(io : aio::Io, c : aio::Conn, b : Broker) -> Unit {
         out_str_fast(o, "PUBOK ")
         o.bytes(r.buf, s2 + 1, s3)
         o.byte(b'\n')
-        if !o.flush(io, c) {
+        if !o.flush_try(io, c) {
           break
+        }
+        if !pub_grown {
+          pub_grown = true
+          r.grow_to(16384)
         }
       } else {
         break

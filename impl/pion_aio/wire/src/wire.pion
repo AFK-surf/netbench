@@ -119,8 +119,9 @@ pub fn Out::byte(o : Out, v : Byte) -> Unit {
 
 pub fn Out::str(o : Out, s : String) -> Unit {
   let n = s.length()
+  if n == 0 { return }
   if o.len + n > o.buf.length() { o.grow(n) }
-  for i in 0..<n { o.buf[o.len + i] = s.code_unit_at(i).to_byte() }
+  o.buf.copy_from_string(o.len, s, 0, n)
   o.len = o.len + n
 }
 
@@ -161,11 +162,25 @@ pub fn Out::flush(o : Out, io : aio::Io, c : aio::Conn) -> Bool {
   o.len = 0; ok
 }
 
+// Single-writer fast path: try non-blocking send first, falling back to io.send for any unsent tail.
+pub fn Out::flush_try(o : Out, io : aio::Io, c : aio::Conn) -> Bool {
+  if o.len == 0 { return true }
+  let total = o.len
+  o.len = 0
+  match io.try_send(c, o.buf, from=0, len=total) {
+    Ok(n) => {
+      if n >= total { true } else { io.send(c, o.buf, from=n, len=total - n) is Ok(_) }
+    }
+    Err(_) => false
+  }
+}
+
 // Reusable line/HTTP reader keeping request slices in-place; compacts pipelined tails and grows for large bodies.
 pub struct Reader {
   priv io : aio::Io
   priv conn : aio::Conn
   pub mut buf : Bytes
+  priv max_line : Int
   priv mut pos : Int
   priv mut end : Int
   pub mut lo : Int
@@ -178,19 +193,38 @@ pub struct Reader {
   pub mut b_hi : Int
 }
 
-pub fn reader(io : aio::Io, conn : aio::Conn, capacity~ : Int = 32768) -> Reader {
-  Reader::{ io: io, conn: conn, buf: Bytes::new(capacity), pos: 0, end: 0, lo: 0, hi: 0, m_lo: 0, m_hi: 0, p_lo: 0, p_hi: 0, b_lo: 0, b_hi: 0 }
+pub fn reader(io : aio::Io, conn : aio::Conn, capacity~ : Int = 32768, max_line~ : Int = 0) -> Reader {
+  let max_cap = if max_line > capacity { max_line } else { capacity }
+  Reader::{ io: io, conn: conn, buf: Bytes::new(capacity), max_line: max_cap, pos: 0, end: 0, lo: 0, hi: 0, m_lo: 0, m_hi: 0, p_lo: 0, p_hi: 0, b_lo: 0, b_hi: 0 }
 }
 
 fn fill_keep(r : Reader, keep : Int) -> Bool {
   let left = r.end - keep
-  if left == r.buf.length() { return false }
-  if left > 0 && keep > 0 { r.buf.blit_to(r.buf, keep, 0, left) }
+  if left == r.buf.length() {
+    if r.buf.length() >= r.max_line { return false }
+    let mut cap = if r.buf.length() > 0 { r.buf.length() * 2 } else { 64 }
+    if cap > r.max_line { cap = r.max_line }
+    if cap <= left { return false }
+    let nb = Bytes::new(cap)
+    if left > 0 { r.buf.blit_to(nb, keep, 0, left) }
+    r.buf = nb
+  } else if left > 0 && keep > 0 {
+    r.buf.blit_to(r.buf, keep, 0, left)
+  }
   r.pos = r.pos - keep; r.end = left
   match r.io.recv(r.conn, r.buf, from=left) {
     Ok(n) => { r.end = left + n; n > 0 }
     Err(_) => false
   }
+}
+
+pub fn Reader::grow_to(r : Reader, cap : Int) -> Unit {
+  let mut target = cap
+  if target > r.max_line { target = r.max_line }
+  if target <= r.buf.length() { return }
+  let nb = Bytes::new(target)
+  if r.end > 0 { r.buf.blit_to(nb, 0, 0, r.end) }
+  r.buf = nb
 }
 
 pub fn Reader::has_line(r : Reader) -> Bool {
