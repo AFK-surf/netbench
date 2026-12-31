@@ -286,9 +286,9 @@ def validate_aio_banner(
     - Exact key set per mode, canonical role names (no digits in ``role=``), and strict
       ``scenario`` <-> role mapping when ``scenario`` is provided.
     - ``raft_log`` ``follower`` accepts ``cores=1`` (single-connection parity) or
-      ``cores=<workers>`` (legacy baseline); ``shard``/``coord``/``broker``/``leader``
-      require ``cores=<workers> check_every=0``.
-    - ``gateway_mesh`` accepts ``gateway``/``auth`` with ``cores=<workers> check_every=0``
+      ``cores=<workers>`` (legacy baseline); ``leader`` accepts ``cores=min(workers, 3)`` or ``cores=<workers>`` (legacy baseline)
+      (no ``lanes=``); ``broker`` requires ``cores=<workers> check_every=0``.
+    - ``shard``/``coord``/``gateway``/``auth`` accept ``cores=<workers> check_every=0``
       (optionally with ``lanes=<workers>`` for ``share_port`` per-lane Fibers)
       and ``backend`` with either ``io_cores=1 compute_workers=<workers> check_every=0 mode=pool``
       (strictly requiring ``check_every == 0``) or legacy ``cores=<workers> check_every=<check_every>``.
@@ -345,7 +345,13 @@ def validate_aio_banner(
             and fields["cores"] in ("1", str(workers))
             and fields["check_every"] == "0"
         )
-    if role in ("auth", "gateway") and "lanes" in fields:
+    if role == "leader":
+        return (
+            fkeys == {"role", "backend", "cores", "check_every"}
+            and fields["cores"] in (str(min(workers, 3)), str(workers))
+            and fields["check_every"] == "0"
+        )
+    if role in ("auth", "gateway", "shard", "coord") and "lanes" in fields:
         return (
             fkeys == {"role", "backend", "cores", "lanes", "check_every"}
             and fields["cores"] == str(workers)

@@ -155,10 +155,35 @@ def verify_rpc(port, shard, links):
             client.request("GET", "/kv/" + key)
             clients[key] = client
         seen = []
+        # Under share_port=true (SO_REUSEPORT), Linux hashes 64 client connections across lanes
+        # non-uniformly (not guaranteed 16 per link). Collect all 64 calls across links, then
+        # reverse replies on each link that received work.
+        total_expected = 16 * len(links)
+        bufs = {link: b"" for link in links}
+        per_link = {link: [] for link in links}
+        deadline = time.monotonic() + 5.0
+        got = 0
+        while got < total_expected:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise AssertionError(f"verify_rpc timed out waiting for calls: got {got}/{total_expected}")
+            readable, _, _ = select.select(links, [], [], rem)
+            for link in readable:
+                chunk = link.recv(65536)
+                if not chunk:
+                    raise AssertionError("verify_rpc: shard link closed early")
+                data = bufs[link] + chunk
+                lines = data.split(b"\n")
+                bufs[link] = lines.pop()
+                for line in lines:
+                    if line:
+                        per_link[link].append(line.split())
+                        got += 1
+        active_links = 0
         for link in links:
-            link.settimeout(5)
-            with link.makefile("rb") as stream:
-                calls = [stream.readline().split() for _ in range(16)]
+            calls = per_link[link]
+            if calls:
+                active_links += 1
             for op, rid, key in reversed(calls):
                 check(op, b"G")
                 seen.append(key.decode())
@@ -167,7 +192,7 @@ def verify_rpc(port, shard, links):
         for key, client in clients.items():
             response = client.getresponse()
             check((response.status, response.read()), (200, key.encode()))
-    print("pion_aio 64 multiplexed GETs, reversed replies on four links OK")
+    print(f"pion_aio 64 multiplexed GETs, reversed replies across {active_links}/{len(links)} active links OK (dist={[len(per_link[l]) for l in links]})")
 
 
 def verify_quorum():
@@ -1309,6 +1334,30 @@ def verify_raft_adversarial():
         finally:
             run_one.wait_and_rss([fnode], timeout=0.1)
 
+    # 1b. Follower non-canonical AE indices (leading zeros and tab-padded) must use canonical CRC32 & ACK.
+    with tempfile.TemporaryDirectory(prefix="nb_rf_canon_") as tmp:
+        fport, = run_one.alloc_ports(1)
+        fready = Path(tmp) / "f.ready"
+        fnode = run_one.spawn_node("follower1", "pion_aio", "raft_log", ["follower", str(fport), "4", str(fready)], 4, Path(tmp))
+        try:
+            run_one.wait_file(fready, procs=[fnode[:2]])
+            with socket.create_connection(("127.0.0.1", fport), timeout=5) as s, s.makefile("rb") as f:
+                s.settimeout(5)
+                s.sendall(b"AE 1 001 0 0 lztest\n")
+                c1 = zlib.crc32(b"1:lztest") & 0xFFFFFFFF
+                check(f.readline(), f"ACK 1 1 {c1:08x}\n".encode())
+                s.sendall(b"AE 1 \t2 1 0 tabtest\n")
+                c2 = zlib.crc32(b"2:tabtest") & 0xFFFFFFFF
+                check(f.readline(), f"ACK 1 2 {c2:08x}\n".encode())
+                s.sendall(b"AE 1 3\t 2 0 tailtab\n")
+                c3 = zlib.crc32(b"3:tailtab") & 0xFFFFFFFF
+                check(f.readline(), f"ACK 1 3 {c3:08x}\n".encode())
+                s.sendall(b"QUIT\n")
+                check(f.readline(), b"BYE\n")
+            check(fnode[1].wait(timeout=5), 0)
+        finally:
+            run_one.wait_and_rss([fnode], timeout=0.1)
+
     # 2. Leader P1-2: both followers EOF -> new PROP returns immediate EOF (must NOT hang).
     with tempfile.TemporaryDirectory(prefix="nb_rf_dead_") as tmp, ExitStack() as stack:
         l1 = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
@@ -1693,13 +1742,17 @@ def verify_banner_and_gateway_guards():
     v = run_one.validate_aio_banner
     ok_cases = [
         ("shard0", "role=shard backend=fibers cores=4 check_every=0 reason=", 4, 0, "kv_cluster"),
+        ("shard0", "role=shard backend=fibers cores=4 lanes=4 check_every=0 reason=", 4, 0, "kv_cluster"),
+        ("coord3", "role=coord backend=fibers cores=4 lanes=4 check_every=0 reason=", 4, 0, "kv_cluster"),
         ("shard", "role=shard backend=fibers cores=4 check_every=0 reason=", 4, 0, "kv_cluster"),
         ("coord3", "role=coord backend=fibers cores=4 check_every=0 reason=", 4, 0, "kv_cluster"),
         ("broker0", "role=broker backend=fibers cores=4 check_every=0 reason=", 4, 0, "pubsub_mesh"),
         ("follower1", "role=follower backend=fibers cores=1 check_every=0 reason=", 4, 0, "raft_log"),
         ("follower2", "role=follower backend=fibers cores=4 check_every=0 reason=", 4, 0, "raft_log"),
         ("follower1", "role=follower backend=fibers cores=1 check_every=0 reason=", 4, 0, None),
+        ("leader", "role=leader backend=fibers cores=3 check_every=0 reason=", 4, 0, "raft_log"),
         ("leader", "role=leader backend=fibers cores=4 check_every=0 reason=", 4, 0, "raft_log"),
+        ("leader", "role=leader backend=fibers cores=1 check_every=0 reason=", 1, 0, "raft_log"),
         ("auth", "role=auth backend=fibers cores=4 check_every=0 reason=", 4, 0, "gateway_mesh"),
         ("auth", "role=auth backend=fibers cores=4 lanes=4 check_every=0 reason=", 4, 0, "gateway_mesh"),
         ("gateway", "role=gateway backend=fibers cores=4 check_every=0 reason=", 4, 0, "gateway_mesh"),
@@ -1727,6 +1780,10 @@ def verify_banner_and_gateway_guards():
         ("broker0", "role=broker backend=fibers cores=4 lanes=4 check_every=0 reason=", 4, 0, "pubsub_mesh"),
         ("backend0", "role=backend backend=fibers io_cores=1 compute_workers=4 check_every=0 mode=pool lanes=4 reason=", 4, 0, "gateway_mesh"),
         ("gateway", "role=gateway backend=fibers cores=4 lanes=2 check_every=0 reason=", 4, 0, "gateway_mesh"),
+        ("shard0", "role=shard backend=fibers cores=4 lanes=2 check_every=0 reason=", 4, 0, "kv_cluster"),
+        ("coord", "role=coord backend=fibers cores=4 lanes=2 check_every=0 reason=", 4, 0, "kv_cluster"),
+        ("leader", "role=leader backend=fibers cores=2 check_every=0 reason=", 4, 0, "raft_log"),
+        ("leader", "role=leader backend=fibers cores=3 lanes=3 check_every=0 reason=", 4, 0, "raft_log"),
         ("gateway", "role=gateway backend=fibers cores=4 lanes=4 check_every=0 reason=epoll, since ...", 4, 0, "gateway_mesh"),
         ("gateway", "role=gateway backend=uring cores=4 lanes=4 check_every=0 reason=", 4, 0, "gateway_mesh"),
     ]
