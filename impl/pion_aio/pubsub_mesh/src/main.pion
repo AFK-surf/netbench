@@ -131,7 +131,7 @@ fn out_str_fast(o : wire::Out, s : String) -> Unit {
   o.len = o.len + n
 }
 
-fn drain_chan_loop(io : aio::Io, c : aio::Conn, ch : Channel[String], o : wire::Out, batch : Array[String]) -> Bool {
+fn drain_chan_loop(io : aio::Io, c : aio::Conn, ch : Channel[String], o : wire::Out, batch : Array[String], use_try : Bool) -> Bool {
   while true {
     let first = match io.take(ch) {
       Ok(Some(m)) => m
@@ -145,7 +145,8 @@ fn drain_chan_loop(io : aio::Io, c : aio::Conn, ch : Channel[String], o : wire::
     for i in 0..<batch.length() {
       out_str_fast(o, batch[i])
     }
-    if !o.flush(io, c) {
+    let flushed = if use_try { o.flush_try(io, c) } else { o.flush(io, c) }
+    if !flushed {
       return false
     }
   }
@@ -155,7 +156,7 @@ fn drain_chan_loop(io : aio::Io, c : aio::Conn, ch : Channel[String], o : wire::
 fn sub_writer_loop(io : aio::Io, c : aio::Conn, sub : Sub, done_ch : Channel[Unit]) -> Unit {
   let o = wire::out(4096)
   let batch : Array[String] = Array::with_capacity(64)
-  if !drain_chan_loop(io, c, sub.ch, o, batch) {
+  if !drain_chan_loop(io, c, sub.ch, o, batch, false) {
     sub.ch.close()
     io.close(c)
     done_ch.close()
@@ -173,7 +174,7 @@ fn sub_writer_loop(io : aio::Io, c : aio::Conn, sub : Sub, done_ch : Channel[Uni
 fn peer_writer_loop(io : aio::Io, c : aio::Conn, ch : Channel[String]) -> Unit {
   let o = wire::out(16384)
   let batch : Array[String] = Array::with_capacity(64)
-  if !drain_chan_loop(io, c, ch, o, batch) {
+  if !drain_chan_loop(io, c, ch, o, batch, true) {
     ch.close()
     io.close(c)
     return

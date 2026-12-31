@@ -301,6 +301,45 @@ def verify_quorum():
         finally:
             run_one.wait_and_rss([node], timeout=0.1)
 
+    # Deterministic 1-lane (workers=1) silent-shard /shutdown bounded-timeout test (2000ms cap).
+    with tempfile.TemporaryDirectory(prefix="nb_quorum_1l_silent_") as tmp, ExitStack() as stack:
+        listeners = [stack.enter_context(socket.create_server(("127.0.0.1", 0))) for _ in range(3)]
+        for listener in listeners:
+            listener.settimeout(3)
+        port, = run_one.alloc_ports(1)
+        ready = Path(tmp) / "coord.ready"
+        args = ["coord", str(port), "1", str(ready), *(str(s.getsockname()[1]) for s in listeners)]
+        node = run_one.spawn_node("coord", "pion_aio", "kv_cluster", args, 1, Path(tmp))
+        try:
+            run_one.wait_file(ready, procs=[node[:2]])
+            peers = [stack.enter_context(s.accept()[0]) for s in listeners]
+            for p in peers:
+                p.settimeout(3)
+            silent_idx = 1
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as c:
+                c.settimeout(5)
+                t0 = time.monotonic()
+                c.sendall(b"POST /shutdown HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n")
+                # All 3 shards must receive Q concurrently; healthy shards reply B, silent shard stays open & silent.
+                for idx in range(3):
+                    parts = peers[idx].makefile("rb").readline().split()
+                    check(parts[0], b"Q")
+                    if idx != silent_idx:
+                        peers[idx].sendall(b"B " + parts[1] + b"\n")
+                resp = http.client.HTTPResponse(c)
+                resp.begin()
+                body = resp.read()
+                elapsed = time.monotonic() - t0
+                check(resp.status, 502)
+                check(b"BYE" not in body, True)
+                check(1.5 <= elapsed < 5.0, True)
+            check(node[1].wait(timeout=5), 0)
+            with socket.create_server(("127.0.0.1", port)):
+                pass
+            print(f"pion_aio kv_cluster 1-lane silent-shard /shutdown bounded timeout OK ({elapsed:.2f}s, 502, no BYE, rebindable)")
+        finally:
+            run_one.wait_and_rss([node], timeout=0.1)
+
 
 @cache
 def work(seed, iters):
@@ -1603,7 +1642,8 @@ def verify_raft_adversarial():
             raise AssertionError(f"expected ValueError for {bad!r}")
         except ValueError:
             pass
-    # 4d. Leader 129-frame backlog with paused follower1 (forces >64-frame batches & >64 KiB chunking).
+    # 4d. Leader 129-frame backlog with paused follower1 (verifies ordered, lossless delivery under slow receiver;
+    # exact 64/64/1 FrameChunk dequeue & 16-chunk compaction are verified by raft_log's Pion unit tests).
     with tempfile.TemporaryDirectory(prefix="nb_rf_129_") as tmp, ExitStack() as stack:
         import threading
         l1 = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
@@ -2055,22 +2095,95 @@ def verify_no_reply_coalescing():
     ack_branch = fr_body[ack_start:ack_end] if ack_start >= 0 and ack_end > ack_start else ""
     if "on_ack(ld, fid, idx, wakes)" not in ack_branch:
         hits.append("raft_log: ACK branch missing direct on_ack(ld, fid, idx, wakes) call")
+    start_df = raft_text.find("fn drain_frame_batch(")
+    end_df = raft_text.find("\nfn ", start_df + 1)
+    df_body = raft_text[start_df:end_df] if start_df >= 0 and end_df > start_df else ""
+    df_nc = re.sub(r"//[^\n]*", "", df_body)
+    if not df_nc:
+        hits.append("raft_log: missing drain_frame_batch function")
+    else:
+        if not re.search(r"\bwhile\s+taken\s*<\s*64\b", df_nc):
+            hits.append("raft_log: drain_frame_batch missing exact `while taken < 64` cap")
+        if not re.search(r"\btaken\s*=\s*taken\s*\+\s*1\b", df_nc):
+            hits.append("raft_log: drain_frame_batch missing `taken = taken + 1` increment")
+        if re.search(r"\.min\s*\(\s*8192\s*\)", df_nc):
+            hits.append("raft_log: drain_frame_batch contains forbidden 8192-byte truncation")
     start_fw = raft_text.find("fn follower_writer(")
     end_fw = raft_text.find("\nfn ", start_fw + 1)
     fw_body = raft_text[start_fw:end_fw] if start_fw >= 0 and end_fw > start_fw else ""
     fw_nc = re.sub(r"//[^\n]*", "", fw_body)
     if not fw_nc:
         hits.append("raft_log: missing follower_writer function")
-    else:
-        if not re.search(r"\bwhile\s+taken\s*<\s*64\b", fw_nc):
-            hits.append("raft_log: follower_writer missing exact `while taken < 64` cap")
-        if not re.search(r"\btaken\s*=\s*taken\s*\+\s*1\b", fw_nc):
-            hits.append("raft_log: follower_writer missing `taken = taken + 1` increment")
-        if re.search(r"\.min\s*\(\s*8192\s*\)", fw_nc):
-            hits.append("raft_log: follower_writer contains forbidden 8192-byte truncation")
+    elif "drain_frame_batch(c, fid," not in fw_nc:
+        hits.append("raft_log: follower_writer must call drain_frame_batch(c, fid, ...)")
     if hits:
         raise AssertionError(f"disallowed reply/ACK coalescing or batching patterns found: {', '.join(hits)}")
     print("pion_aio static V9 fairness guard OK (4 packages clean, raft ACK direct on_ack, raft writer 64-frame cap)")
+
+
+def verify_bench_slice8_backend_mode_guard():
+    """Negative self-tests for historical backend mode consistency & validation of all 4 archived JSONLs."""
+    import contextlib
+    import importlib.util
+    import io
+    spec = importlib.util.spec_from_file_location("bench_slice8", ROOT / "impl/pion_aio/bench_slice8.py")
+    bs8 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bs8)
+
+    archives = [
+        (ROOT / "docs/raw/pion_aio_slice8_balanced/ab_8r_balanced.jsonl", 30.0),
+        (ROOT / "docs/raw/pion_aio_slice8_balanced/pubsub_ablation_5299ae32.jsonl", 30.0),
+        (ROOT / "docs/raw/pion_aio_slice8_wave2/ab_8r_balanced.jsonl", 30.0),
+        (ROOT / "docs/raw/pion_aio_slice8_wave3/ab_8r_balanced.jsonl", 10.0),
+    ]
+    for path, max_cb in archives:
+        with contextlib.redirect_stdout(io.StringIO()):
+            bs8.summarize_and_validate(path, max_cpu_before=max_cb)
+
+    base_path = ROOT / "docs/raw/pion_aio_slice8_balanced/ab_8r_balanced.jsonl"
+    base_rows = [json.loads(ln) for ln in base_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    with tempfile.TemporaryDirectory(prefix="nb_bs8_neg_") as tmp:
+        # Case 1: line 193 (0-indexed 192) mixed backend0=cores=4 with backend1=mode=pool in same row -> MUST reject.
+        tampered_same_row = json.loads(json.dumps(base_rows))
+        trow = tampered_same_row[192]
+        check((trow["scenario"], trow["variant"], trow["aio_rev"][:8]), ("gateway_mesh", "pion_aio_base", "9728de52"))
+        trow["aio_nodes"]["backend0"] = {"io_info": "role=backend backend=fibers cores=4 check_every=0 reason=", "io_uring_fds": 4}
+        p1 = Path(tmp) / "same_row.jsonl"
+        p1.write_text("\n".join(json.dumps(r) for r in tampered_same_row) + "\n", encoding="utf-8")
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                bs8.summarize_and_validate(p1, max_cpu_before=30.0)
+            raise AssertionError("bench_slice8 accepted mixed backend modes within same row (line 193)")
+        except ValueError as exc:
+            check("mixed backend modes" in str(exc), True)
+
+        # Case 2: line 193 both backends switched to cores=4 while other rounds of same (var, sc) stay mode=pool -> MUST reject.
+        tampered_cross_row = json.loads(json.dumps(base_rows))
+        trow2 = tampered_cross_row[192]
+        trow2["aio_nodes"]["backend0"] = {"io_info": "role=backend backend=fibers cores=4 check_every=0 reason=", "io_uring_fds": 4}
+        trow2["aio_nodes"]["backend1"] = {"io_info": "role=backend backend=fibers cores=4 check_every=0 reason=", "io_uring_fds": 4}
+        trow2["io_uring_fds"] = min(nd["io_uring_fds"] for nd in trow2["aio_nodes"].values())
+        p2 = Path(tmp) / "cross_row.jsonl"
+        p2.write_text("\n".join(json.dumps(r) for r in tampered_cross_row) + "\n", encoding="utf-8")
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                bs8.summarize_and_validate(p2, max_cpu_before=30.0)
+            raise AssertionError("bench_slice8 accepted cross-round backend mode switch (line 193)")
+        except ValueError as exc:
+            check("inconsistent historical backend modes" in str(exc), True)
+    print("bench_slice8 historical backend mode guard (2 negative cases + 4 archives) OK")
+
+
+def verify_raft_frame_queue_unit():
+    """Run real Pion unit tests for raft_log FrameChunk (129x9000B 64/64/1, 19->1 compaction, reuse & >64 KiB release)."""
+    import shutil
+    pionc = shutil.which("pionc")
+    if not pionc:
+        raise RuntimeError("pionc not found in PATH (required for raft_log FrameChunk unit tests)")
+    res = subprocess.run([pionc, "test", "--locked", "--only-pkg"], cwd=ROOT / "impl/pion_aio/raft_log", capture_output=True, text=True, timeout=180)
+    if res.returncode != 0:
+        raise AssertionError(f"pionc test failed in raft_log (rc={res.returncode}):\n{res.stdout}\n{res.stderr}")
+    print("pion_aio raft_log FrameChunk Pion unit tests OK")
 
 
 if __name__ == "__main__":
@@ -2091,7 +2204,9 @@ if __name__ == "__main__":
     verify_raft_determinism(runtimes)
     verify_pubsub_adversarial()
     verify_raft_adversarial()
+    verify_raft_frame_queue_unit()
     verify_daily_charts_validation()
+    verify_bench_slice8_backend_mode_guard()
     verify_pool_backend()
     verify_insched_env()
     for interval in (32768, 65536, 262144, 524288):

@@ -350,6 +350,60 @@ fn pop_ctrl(ld : Leader, fid : Int) -> Option[CtrlWaiter] {
   })
 }
 
+fn drain_frame_batch(c : LeaderCore, fid : Int, emit : (Bytes, Int, Int) -> Unit) -> Bool {
+  let q = c.f_q[fid]
+  let mut qh = c.f_qhead[fid]
+  let mut taken = 0
+  while taken < 64 && c.f_frames[fid] > 0 {
+    let ch = q[qh]
+    if ch.lhead >= ch.lens.length() {
+      reset_frame_chunk(ch)
+      if qh + 1 < q.length() {
+        qh = qh + 1
+        continue
+      }
+      break
+    }
+    let flen = ch.lens[ch.lhead]
+    emit(ch.buf.buf, ch.bhead, flen)
+    ch.bhead = ch.bhead + flen
+    ch.lhead = ch.lhead + 1
+    c.f_frames[fid] = c.f_frames[fid] - 1
+    taken = taken + 1
+    if ch.lhead >= ch.lens.length() {
+      reset_frame_chunk(ch)
+      if qh + 1 < q.length() {
+        qh = qh + 1
+      }
+    }
+  }
+  if c.f_frames[fid] == 0 {
+    let last = q[q.length() - 1]
+    reset_frame_chunk(last)
+    if q.length() > 1 || last.buf.buf.length() > 65536 {
+      let keep = if last.buf.buf.length() > 65536 { new_frame_chunk(16384) } else { last }
+      q.clear()
+      q.push(keep)
+    }
+    c.f_qhead[fid] = 0
+    false
+  } else {
+    if qh >= 16 && qh * 2 >= q.length() {
+      let nq : Array[FrameChunk] = Array::with_capacity(q.length() - qh + 4)
+      let mut ci = qh
+      while ci < q.length() {
+        nq.push(q[ci])
+        ci = ci + 1
+      }
+      c.f_q[fid] = nq
+      c.f_qhead[fid] = 0
+    } else {
+      c.f_qhead[fid] = qh
+    }
+    true
+  }
+}
+
 fn follower_writer(io : aio::Io, ld : Leader, fid : Int, conn : aio::Conn) -> Unit {
   let o = wire::out(8192)
   let mut write_ok = true
@@ -357,62 +411,8 @@ fn follower_writer(io : aio::Io, ld : Leader, fid : Int, conn : aio::Conn) -> Un
     while true {
       // Drain at most 64 complete frames per batch into private buffer `o` under lock
       // (strict parity with Go / hand-written Pion / docs/REPORT.md).
-      let more = ld.core.with_lock(fn(c) {
-        o.reset()
-        let q = c.f_q[fid]
-        let mut qh = c.f_qhead[fid]
-        let mut taken = 0
-        while taken < 64 && c.f_frames[fid] > 0 {
-          let ch = q[qh]
-          if ch.lhead >= ch.lens.length() {
-            reset_frame_chunk(ch)
-            if qh + 1 < q.length() {
-              qh = qh + 1
-              continue
-            }
-            break
-          }
-          let flen = ch.lens[ch.lhead]
-          o.ensure(flen)
-          ch.buf.buf.blit_to(o.buf, ch.bhead, o.len, flen)
-          o.len = o.len + flen
-          ch.bhead = ch.bhead + flen
-          ch.lhead = ch.lhead + 1
-          c.f_frames[fid] = c.f_frames[fid] - 1
-          taken = taken + 1
-          if ch.lhead >= ch.lens.length() {
-            reset_frame_chunk(ch)
-            if qh + 1 < q.length() {
-              qh = qh + 1
-            }
-          }
-        }
-        if c.f_frames[fid] == 0 {
-          let last = q[q.length() - 1]
-          reset_frame_chunk(last)
-          if q.length() > 1 {
-            let keep = if last.buf.buf.length() > 65536 { new_frame_chunk(16384) } else { last }
-            q.clear()
-            q.push(keep)
-          }
-          c.f_qhead[fid] = 0
-          false
-        } else {
-          if qh >= 16 && qh * 2 >= q.length() {
-            let nq : Array[FrameChunk] = Array::with_capacity(q.length() - qh + 4)
-            let mut ci = qh
-            while ci < q.length() {
-              nq.push(q[ci])
-              ci = ci + 1
-            }
-            c.f_q[fid] = nq
-            c.f_qhead[fid] = 0
-          } else {
-            c.f_qhead[fid] = qh
-          }
-          true
-        }
-      })
+      o.reset()
+      let more = ld.core.with_lock(fn(c) { drain_frame_batch(c, fid, fn(src, off, flen) { o.ensure(flen); src.blit_to(o.buf, off, o.len, flen); o.len = o.len + flen }) })
       if o.len == 0 { break }
       if !o.flush_try(io, conn) { write_ok = false; break }
       if !more { break }
