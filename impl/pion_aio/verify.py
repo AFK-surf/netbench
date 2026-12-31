@@ -253,6 +253,43 @@ def verify_quorum():
         finally:
             run_one.wait_and_rss([node], timeout=0.1)
 
+    # Deterministic 1-lane (workers=1) partial /shutdown EOF test (100% hits closed shard link).
+    with tempfile.TemporaryDirectory(prefix="nb_quorum_1l_sd_") as tmp, ExitStack() as stack:
+        listeners = [stack.enter_context(socket.create_server(("127.0.0.1", 0))) for _ in range(3)]
+        for listener in listeners:
+            listener.settimeout(3)
+        port, = run_one.alloc_ports(1)
+        ready = Path(tmp) / "coord.ready"
+        args = ["coord", str(port), "1", str(ready), *(str(s.getsockname()[1]) for s in listeners)]
+        node = run_one.spawn_node("coord", "pion_aio", "kv_cluster", args, 1, Path(tmp))
+        try:
+            run_one.wait_file(ready, procs=[node[:2]])
+            peers = [stack.enter_context(s.accept()[0]) for s in listeners]
+            for p in peers:
+                p.settimeout(3)
+            # Close shard 1 link deterministically before /shutdown.
+            peers[1].close()
+            time.sleep(0.05)
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as c:
+                c.settimeout(5)
+                c.sendall(b"POST /shutdown HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n")
+                for healthy in (0, 2):
+                    with peers[healthy].makefile("rb") as sf:
+                        parts = sf.readline().split()
+                    check(parts[0], b"Q")
+                    peers[healthy].sendall(b"B " + parts[1] + b"\n")
+                resp = http.client.HTTPResponse(c)
+                resp.begin()
+                body = resp.read()
+                check(resp.status, 502)
+                check(b"BYE" not in body, True)
+            check(node[1].wait(timeout=5), 0)
+            with socket.create_server(("127.0.0.1", port)):
+                pass
+            print("pion_aio kv_cluster 1-lane deterministic EOF /shutdown (502, no BYE, rebindable) OK")
+        finally:
+            run_one.wait_and_rss([node], timeout=0.1)
+
 
 @cache
 def work(seed, iters):
@@ -1555,7 +1592,92 @@ def verify_raft_adversarial():
             raise AssertionError(f"expected ValueError for {bad!r}")
         except ValueError:
             pass
-    print("pion_aio raft_log P1-1/P1-2/P1-3/P2-3/P2-4, STAT+QUIT overlap & validate_raft_stat OK")
+    # 4d. Leader 129-frame backlog with paused follower1 (forces >64-frame batches & >64 KiB chunking).
+    with tempfile.TemporaryDirectory(prefix="nb_rf_129_") as tmp, ExitStack() as stack:
+        import threading
+        l1 = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
+        l2 = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
+        l1.settimeout(5); l2.settimeout(5)
+        lport, = run_one.alloc_ports(1)
+        lready = Path(tmp) / "l.ready"
+        lnode = run_one.spawn_node("leader", "pion_aio", "raft_log",
+                                   ["leader", str(lport), "4", str(lready), str(l1.getsockname()[1]), str(l2.getsockname()[1])], 4, Path(tmp))
+        try:
+            run_one.wait_file(lready, procs=[lnode[:2]])
+            c1 = stack.enter_context(l1.accept()[0])
+            c2 = stack.enter_context(l2.accept()[0])
+            try:
+                c1.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            except OSError:
+                pass
+            c1.settimeout(10); c2.settimeout(10)
+
+            f2_errs = []
+            f2_seen = []
+            def f2_loop():
+                try:
+                    with c2.makefile("rb") as f2r:
+                        while True:
+                            line = f2r.readline()
+                            if not line:
+                                break
+                            if line == b"QUIT\n":
+                                c2.sendall(b"BYE\n")
+                                break
+                            parts = line.rstrip(b"\r\n").split(b" ", 5)
+                            if parts[0] != b"AE" or len(parts) != 6:
+                                raise AssertionError(f"f2 bad frame: {line!r}")
+                            idx_b = parts[2]
+                            op_b = parts[5]
+                            idx_i = int(idx_b)
+                            crc = zlib.crc32(idx_b + b":" + op_b) & 0xFFFFFFFF
+                            f2_seen.append((idx_i, op_b))
+                            c2.sendall(f"ACK 1 {idx_i} {crc:08x}\n".encode())
+                except Exception as exc:
+                    f2_errs.append(exc)
+
+            t2 = threading.Thread(target=f2_loop, daemon=True)
+            t2.start()
+
+            n_frames = 129
+            payloads = [f"p{i:03d}_" + ("x" * 1024) for i in range(1, n_frames + 1)]
+            # Pause reading on c1 until ALL 129 PROPs have committed via leader + follower2.
+            with socket.create_connection(("127.0.0.1", lport), timeout=10) as pcli, pcli.makefile("rb") as pf:
+                pcli.settimeout(10)
+                for i, op in enumerate(payloads, 1):
+                    pcli.sendall(f"PROP {i} {op}\n".encode())
+                    exp_crc = zlib.crc32(f"{i}:{op}".encode()) & 0xFFFFFFFF
+                    check(pf.readline(), f"COMMIT {i} {i} {exp_crc:08x}\n".encode())
+
+            # Now release follower1 and verify all 129 AE frames arrive intact, ordered, and lossless.
+            with c1.makefile("rb") as f1r:
+                for i, op in enumerate(payloads, 1):
+                    line = f1r.readline()
+                    if not line:
+                        raise AssertionError(f"f1 EOF early at frame {i}/{n_frames}")
+                    parts = line.rstrip(b"\r\n").split(b" ", 5)
+                    check(parts[0], b"AE")
+                    check(len(parts), 6)
+                    check(parts[1], b"1")
+                    check(parts[2], str(i).encode())
+                    check(parts[3], str(i - 1).encode())
+                    check(parts[5], op.encode())
+                with socket.create_connection(("127.0.0.1", lport), timeout=5) as qs, qs.makefile("rb") as qf:
+                    qs.settimeout(5)
+                    qs.sendall(b"QUIT\n")
+                    check(f1r.readline(), b"QUIT\n")
+                    c1.sendall(b"BYE\n")
+                    check(qf.readline(), b"BYE\n")
+            t2.join(timeout=5)
+            check(f2_errs, [])
+            check(len(f2_seen), n_frames)
+            check([x[0] for x in f2_seen], list(range(1, n_frames + 1)))
+            check([x[1].decode() for x in f2_seen], payloads)
+            check(lnode[1].wait(timeout=5.0), 0)
+        finally:
+            run_one.wait_and_rss([lnode], timeout=0.1)
+
+    print("pion_aio raft_log P1-1/P1-2/P1-3/P2-3/P2-4, 129-frame backlog, STAT+QUIT overlap & validate_raft_stat OK")
 
 
 def verify_daily_charts_validation():
@@ -1753,6 +1875,8 @@ def verify_banner_and_gateway_guards():
         ("leader", "role=leader backend=fibers cores=3 check_every=0 reason=", 4, 0, "raft_log"),
         ("leader", "role=leader backend=fibers cores=4 check_every=0 reason=", 4, 0, "raft_log"),
         ("leader", "role=leader backend=fibers cores=1 check_every=0 reason=", 1, 0, "raft_log"),
+        ("leader", "role=leader backend=fibers cores=2 check_every=0 reason=", 2, 0, "raft_log"),
+        ("leader", "role=leader backend=fibers cores=3 check_every=0 reason=", 3, 0, "raft_log"),
         ("auth", "role=auth backend=fibers cores=4 check_every=0 reason=", 4, 0, "gateway_mesh"),
         ("auth", "role=auth backend=fibers cores=4 lanes=4 check_every=0 reason=", 4, 0, "gateway_mesh"),
         ("gateway", "role=gateway backend=fibers cores=4 check_every=0 reason=", 4, 0, "gateway_mesh"),
@@ -1784,6 +1908,8 @@ def verify_banner_and_gateway_guards():
         ("coord", "role=coord backend=fibers cores=4 lanes=2 check_every=0 reason=", 4, 0, "kv_cluster"),
         ("leader", "role=leader backend=fibers cores=2 check_every=0 reason=", 4, 0, "raft_log"),
         ("leader", "role=leader backend=fibers cores=3 lanes=3 check_every=0 reason=", 4, 0, "raft_log"),
+        ("leader", "role=leader backend=fibers cores=3 check_every=0 reason=", 2, 0, "raft_log"),
+        ("leader", "role=leader backend=fibers cores=2 check_every=0 reason=", 3, 0, "raft_log"),
         ("gateway", "role=gateway backend=fibers cores=4 lanes=4 check_every=0 reason=epoll, since ...", 4, 0, "gateway_mesh"),
         ("gateway", "role=gateway backend=uring cores=4 lanes=4 check_every=0 reason=", 4, 0, "gateway_mesh"),
     ]
@@ -1910,9 +2036,18 @@ def verify_no_reply_coalescing():
     ack_branch = fr_body[ack_start:ack_end] if ack_start >= 0 and ack_end > ack_start else ""
     if "on_ack(ld, fid, idx, wakes)" not in ack_branch:
         hits.append("raft_log: ACK branch missing direct on_ack(ld, fid, idx, wakes) call")
+    start_fw = raft_text.find("fn follower_writer(")
+    end_fw = raft_text.find("\nfn ", start_fw + 1)
+    fw_body = raft_text[start_fw:end_fw] if start_fw >= 0 and end_fw > start_fw else ""
+    if not fw_body:
+        hits.append("raft_log: missing follower_writer function")
+    elif "taken < 64" not in fw_body and ".min(64)" not in fw_body:
+        hits.append("raft_log: follower_writer missing 64-frame batch cap (taken < 64 / .min(64))")
+    if "avail.min(8192)" in fw_body or ".min(8192)" in fw_body:
+        hits.append("raft_log: follower_writer contains forbidden 8192-byte truncation")
     if hits:
-        raise AssertionError(f"disallowed reply/ACK coalescing patterns found: {', '.join(hits)}")
-    print("pion_aio static V9 fairness guard OK (4 packages clean, raft ACK direct on_ack)")
+        raise AssertionError(f"disallowed reply/ACK coalescing or batching patterns found: {', '.join(hits)}")
+    print("pion_aio static V9 fairness guard OK (4 packages clean, raft ACK direct on_ack, raft writer 64-frame cap)")
 
 
 if __name__ == "__main__":

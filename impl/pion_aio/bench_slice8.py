@@ -58,8 +58,46 @@ EXPECTED_NODE_COUNTS = {
     "gateway_mesh_hol": 4,  # gateway, auth, backend0, backend1
 }
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+SHA1_RE = re.compile(r"^[0-9a-f]{40}$")
+AIO_REV_9728 = "9728de52fd70d43db4e7bd1c1f24643a792bcb82"
+AIO_REV_5299 = "5299ae3233c00f5b2b4256cbf2cbf22cdb0e6c24"
+AIO_REV_2C44 = "2c446ac5fa198d68ade2ddc1208d700e8de49dc1"
+AIO_REV_B344 = "b344d3751f278a3714c8cdda4a95ba3de398b272"
+KNOWN_AIO_REV_PAIRS = frozenset({
+    (AIO_REV_9728, AIO_REV_5299),
+    (AIO_REV_5299, AIO_REV_2C44),
+    (AIO_REV_2C44, AIO_REV_B344),
+})
 EXPECTED_RAFT_FULL_IDX = 55000
 EXPECTED_PUBSUB_FULL_DELIVERED = 360000
+
+
+def _validate_pct_bound(raw: object, name: str) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError(f"{name} must be a finite float in (0, 100], got {raw!r}")
+    val = float(raw)
+    if not math.isfinite(val) or not (0.0 < val <= 100.0):
+        raise ValueError(f"{name} must be a finite float in (0, 100], got {raw!r}")
+    return val
+
+
+def _parse_pct_arg(raw: str) -> float:
+    try:
+        val = float(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid percentage {raw!r}") from exc
+    if not math.isfinite(val) or not (0.0 < val <= 100.0):
+        raise argparse.ArgumentTypeError(f"percentage must be finite and in (0, 100], got {raw!r}")
+    return val
+
+
+def _validate_aio_rev_pair(base_rev: object, new_rev: object, ctx: str) -> None:
+    if not isinstance(base_rev, str) or not SHA1_RE.fullmatch(base_rev):
+        raise ValueError(f"{ctx}: invalid/non-40-hex base aio_rev={base_rev!r}")
+    if not isinstance(new_rev, str) or not SHA1_RE.fullmatch(new_rev):
+        raise ValueError(f"{ctx}: invalid/non-40-hex new aio_rev={new_rev!r}")
+    if (base_rev, new_rev) not in KNOWN_AIO_REV_PAIRS:
+        raise ValueError(f"{ctx}: unsupported aio_rev pair ({base_rev} -> {new_rev})")
 
 
 def parse_started_utc(raw: object, ctx: str) -> datetime:
@@ -83,14 +121,15 @@ def cpu_times() -> tuple[int, int]:
     return sum(ticks), ticks[3] + ticks[4]
 
 
-def busy_pct(a: tuple[int, int], b: tuple[int, int]) -> float:
+def busy_pct(a: tuple[int, int], b: tuple[int, int]) -> float | None:
     dt = b[0] - a[0]
     if dt <= 0:
-        return 0.0
+        return None
     return 100.0 * (1.0 - (b[1] - a[1]) / dt)
 
 
 def wait_cpu_gate(max_busy: float, gate_window: float, poll_sleep: float, max_wait: float):
+    max_busy = _validate_pct_bound(max_busy, "max_busy")
     start = time.monotonic()
     deadline = start + max_wait
     while time.monotonic() < deadline:
@@ -98,9 +137,12 @@ def wait_cpu_gate(max_busy: float, gate_window: float, poll_sleep: float, max_wa
         time.sleep(gate_window)
         t1 = cpu_times()
         b = busy_pct(t0, t1)
-        if b < max_busy:
+        if b is None:
+            continue
+        b_round = round(b, 4)
+        if b_round < max_busy:
             return {
-                "cpu_before_pct": round(b, 4),
+                "cpu_before_pct": b_round,
                 "load1": round(os.getloadavg()[0], 4),
                 "gate_seconds": round(time.monotonic() - start, 2),
                 "gate_sample_s": gate_window,
@@ -408,6 +450,9 @@ def make_ablation_plan(dual_bin: str, dual_stripped: str, single_bin: str, singl
 
 
 def make_balanced_plan(manifest: dict) -> list[dict]:
+    base_entry = manifest["variants"]["pion_aio_base"]
+    new_entry = manifest["variants"]["pion_aio_new"]
+    _validate_aio_rev_pair(base_entry.get("aio_rev"), new_entry.get("aio_rev"), "manifest")
     plan = []
     for sc in SCENARIOS:
         bin_app = run_one.impl_scenario_name(sc)
@@ -518,8 +563,14 @@ def execute_plan(plan: list[dict], out_path: Path, workers: int, max_busy: float
         t_after2 = cpu_times()
         row.update(gate)
         row["started_utc"] = started
-        row["cpu_during_pct"] = round(busy_pct(t_before, t_after), 4)
-        row["cpu_after_pct"] = round(busy_pct(t_after, t_after2), 4)
+        during = busy_pct(t_before, t_after)
+        after_b = busy_pct(t_after, t_after2)
+        while after_b is None:
+            time.sleep(0.05)
+            t_after2 = cpu_times()
+            after_b = busy_pct(t_after, t_after2)
+        row["cpu_during_pct"] = round(after_b if during is None else during, 4)
+        row["cpu_after_pct"] = round(after_b, 4)
         row["load1_after"] = round(os.getloadavg()[0], 4)
         with out_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, separators=(",", ":")) + "\n")
@@ -574,6 +625,7 @@ def _check_decimal_rate(count: int, elapsed_s: float | int, rate: float | int) -
 
 
 def summarize_and_validate(jsonl_path: Path, max_cpu_before: float = 15.0) -> None:
+    max_cpu_before = _validate_pct_bound(max_cpu_before, "max_cpu_before")
     rows = [json.loads(l) for l in jsonl_path.read_text(encoding="utf-8").splitlines() if l.strip()]
     if not rows:
         raise ValueError(f"{jsonl_path}: empty JSONL")
@@ -814,24 +866,42 @@ def summarize_and_validate(jsonl_path: Path, max_cpu_before: float = 15.0) -> No
                     raise ValueError(f"row {i} ({key}): bad aio node {nname}: {nd}")
                 fds = nd["io_uring_fds"]
                 node_min_rings = fds if node_min_rings is None else min(node_min_rings, fds)
-                if var == "pion_aio_new" and aio_rev in ("2c446ac5fa198d68ade2ddc1208d700e8de49dc1", "b344d3751f278a3714c8cdda4a95ba3de398b272"):
-                    flds = run_one._aio_banner_fields(nd["io_info"])
-                    if sc == "raft_log" and nname.startswith("follower") and (flds["cores"] != "1" or fds != 1):
-                        raise ValueError(f"row {i} ({key}): follower {nname} must run cores=1 with 1 io_uring fd")
-                    if aio_rev == "b344d3751f278a3714c8cdda4a95ba3de398b272":
-                        if sc == "kv_cluster":
-                            if flds.get("lanes") != str(wpn) or flds.get("cores") != str(wpn) or fds != wpn:
-                                raise ValueError(f"row {i} ({key}): Wave 3 kv_cluster {nname} must run lanes={wpn} cores={wpn} with {wpn} io_uring fds")
-                        if sc == "raft_log" and nname == "leader":
-                            if "lanes" in flds or flds.get("cores") != str(min(wpn, 3)):
-                                raise ValueError(f"row {i} ({key}): Wave 3 raft_log leader must run cores={min(wpn, 3)} without lanes=")
+                flds = run_one._aio_banner_fields(nd["io_info"])
+                if "lanes" in flds and fds != int(flds["lanes"]):
+                    raise ValueError(
+                        f"row {i} ({key}): {nname} declared lanes={flds['lanes']} but io_uring_fds={fds}"
+                    )
+                if aio_rev == AIO_REV_2C44:
+                    if sc == "kv_cluster" and "lanes" in flds:
+                        raise ValueError(f"row {i} ({key}): aio 2c446ac5 kv_cluster {nname} must not declare lanes=")
+                    if sc == "raft_log":
+                        if nname.startswith("follower") and (flds.get("cores") != "1" or fds != 1):
+                            raise ValueError(f"row {i} ({key}): aio 2c446ac5 follower {nname} must run cores=1 with 1 io_uring fd")
+                        if nname == "leader" and ("lanes" in flds or flds.get("cores") != str(wpn)):
+                            raise ValueError(f"row {i} ({key}): aio 2c446ac5 leader must run cores={wpn} without lanes=")
                     if sc in ("gateway_mesh", "gateway_mesh_hol"):
                         if nname in ("auth", "gateway"):
                             if flds.get("lanes") != str(wpn) or flds.get("cores") != str(wpn) or fds != wpn:
-                                raise ValueError(f"row {i} ({key}): {nname} must run lanes={wpn} with {wpn} io_uring fds")
+                                raise ValueError(f"row {i} ({key}): aio 2c446ac5 {nname} must run lanes={wpn} with {wpn} io_uring fds")
                         elif nname.startswith("backend"):
                             if flds.get("mode") != "pool" or flds.get("io_cores") != "1" or flds.get("compute_workers") != str(wpn) or fds != 1:
-                                raise ValueError(f"row {i} ({key}): {nname} must run mode=pool with 1 io_uring fd")
+                                raise ValueError(f"row {i} ({key}): aio 2c446ac5 {nname} must run mode=pool with 1 io_uring fd")
+                elif aio_rev == AIO_REV_B344:
+                    if sc == "kv_cluster":
+                        if flds.get("lanes") != str(wpn) or flds.get("cores") != str(wpn) or fds != wpn:
+                            raise ValueError(f"row {i} ({key}): Wave 3 kv_cluster {nname} must run lanes={wpn} cores={wpn} with {wpn} io_uring fds")
+                    if sc == "raft_log":
+                        if nname.startswith("follower") and (flds.get("cores") != "1" or fds != 1):
+                            raise ValueError(f"row {i} ({key}): Wave 3 follower {nname} must run cores=1 with 1 io_uring fd")
+                        if nname == "leader" and ("lanes" in flds or flds.get("cores") != str(min(wpn, 3))):
+                            raise ValueError(f"row {i} ({key}): Wave 3 raft_log leader must run cores={min(wpn, 3)} without lanes=")
+                    if sc in ("gateway_mesh", "gateway_mesh_hol"):
+                        if nname in ("auth", "gateway"):
+                            if flds.get("lanes") != str(wpn) or flds.get("cores") != str(wpn) or fds != wpn:
+                                raise ValueError(f"row {i} ({key}): Wave 3 {nname} must run lanes={wpn} with {wpn} io_uring fds")
+                        elif nname.startswith("backend"):
+                            if flds.get("mode") != "pool" or flds.get("io_cores") != "1" or flds.get("compute_workers") != str(wpn) or fds != 1:
+                                raise ValueError(f"row {i} ({key}): Wave 3 {nname} must run mode=pool with 1 io_uring fd")
                 total_aio_nodes += 1
             if type(r.get("io_uring_fds")) is not int or r.get("io_uring_fds") != node_min_rings:
                 raise ValueError(f"row {i} ({key}): row io_uring_fds={r.get('io_uring_fds')!r} != node min {node_min_rings}")
@@ -937,6 +1007,9 @@ def summarize_and_validate(jsonl_path: Path, max_cpu_before: float = 15.0) -> No
                 raise ValueError(f"ablation pairwise imbalance at {reg}: {pair_wins[(va, vb)]}:{pair_wins[(vb, va)]}")
         if len(aio_revs_by_var["pubsub_dual"]) != 1 or aio_revs_by_var["pubsub_dual"] != aio_revs_by_var["pubsub_single"]:
             raise ValueError(f"ablation aio_rev mismatch: {dict(aio_revs_by_var)}")
+        ab_rev = next(iter(aio_revs_by_var["pubsub_single"]))
+        if not SHA1_RE.fullmatch(ab_rev):
+            raise ValueError(f"ablation aio_rev must be 40-hex SHA, got {ab_rev!r}")
         print(f"VALIDATION PASS: pubsub_ablation rows=16 order=AB/BA/AB/BA (full-cell started_utc verified, pos=2/2, pair=2:2) aio_rev={next(iter(aio_revs_by_var['pubsub_single']))}")
         print(f"PIONC={next(iter(pionc_versions))}")
         print(f"AIO_NODES_VERIFIED={total_aio_nodes} (all io_uring_fds >= 1)")
@@ -969,6 +1042,11 @@ def summarize_and_validate(jsonl_path: Path, max_cpu_before: float = 15.0) -> No
         raise ValueError(f"ab_8r_balanced requires 320 rows, got {len(rows)}")
     if len(go_versions) != 1:
         raise ValueError(f"inconsistent go_version: {sorted(go_versions)}")
+    _validate_aio_rev_pair(
+        next(iter(aio_revs_by_var["pion_aio_base"])),
+        next(iter(aio_revs_by_var["pion_aio_new"])),
+        "ab_8r_balanced",
+    )
     expected_balanced_plan = [
         (cyc * 4 + ci + 1, pos, var)
         for cyc in range(2)
@@ -1048,9 +1126,10 @@ def summarize_and_validate(jsonl_path: Path, max_cpu_before: float = 15.0) -> No
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--summarize", type=Path, help="Validate and summarize a JSONL artifact")
-    ap.add_argument("--validate", type=Path, help="Alias for --summarize")
-    ap.add_argument("--max-cpu-before", type=float, default=15.0, help="Strict upper bound for cpu_before_pct during validation (default: 15.0)")
+    mx = ap.add_mutually_exclusive_group()
+    mx.add_argument("--summarize", type=Path, help="Validate and summarize a JSONL artifact")
+    mx.add_argument("--validate", type=Path, help="Alias for --summarize")
+    ap.add_argument("--max-cpu-before", type=_parse_pct_arg, default=15.0, help="Strict upper bound for cpu_before_pct during validation (default: 15.0, in (0, 100])")
     sub = ap.add_subparsers(dest="cmd")
 
     pa = sub.add_parser("run-ablation", help="Run 16-run pubsub_mesh dual vs single ablation")
@@ -1062,7 +1141,7 @@ def main() -> None:
     pa.add_argument("--aio-rev", required=True)
     pa.add_argument("--pionc-version", required=True)
     pa.add_argument("--workers", type=int, default=4)
-    pa.add_argument("--max-busy", type=float, default=10.0)
+    pa.add_argument("--max-busy", type=_parse_pct_arg, default=10.0)
     pa.add_argument("--gate-window", type=float, default=1.0)
     pa.add_argument("--after-window", type=float, default=0.2)
     pa.add_argument("--poll-sleep", type=float, default=1.0)
@@ -1073,7 +1152,7 @@ def main() -> None:
     pb.add_argument("--out", type=Path, required=True)
     pb.add_argument("--manifest", type=Path, required=True)
     pb.add_argument("--workers", type=int, default=4)
-    pb.add_argument("--max-busy", type=float, default=10.0)
+    pb.add_argument("--max-busy", type=_parse_pct_arg, default=10.0)
     pb.add_argument("--gate-window", type=float, default=1.0)
     pb.add_argument("--after-window", type=float, default=0.2)
     pb.add_argument("--poll-sleep", type=float, default=1.0)
@@ -1082,6 +1161,8 @@ def main() -> None:
 
     args = ap.parse_args()
     target_sum = args.summarize if args.summarize is not None else args.validate
+    if target_sum is not None and args.cmd is not None:
+        ap.error("--summarize/--validate cannot be combined with a subcommand")
     if target_sum is not None:
         summarize_and_validate(target_sum, max_cpu_before=args.max_cpu_before)
         return
