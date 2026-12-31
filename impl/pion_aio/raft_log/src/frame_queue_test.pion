@@ -129,6 +129,16 @@ test "FrameChunk empty reuse and oversized chunk release to 16 KiB" {
   let more_b = drain_into_out(core, 0, o)
   if more_b { panic("expected more=false after draining small+oversized") }
   if o.len != 100 + big_len { panic("expected combined len 100+70000") }
+  let mut bi = 0
+  while bi < 100 {
+    if o.buf[bi] != small[bi] { panic("small frame byte mismatch in small+oversized batch") }
+    bi = bi + 1
+  }
+  bi = 0
+  while bi < big_len {
+    if o.buf[100 + bi] != big[bi] { panic("oversized frame byte mismatch in small+oversized batch") }
+    bi = bi + 1
+  }
   if core.f_q[0].length() != 1 || core.f_qhead[0] != 0 || core.f_frames[0] != 0 {
     panic("expected empty single chunk after oversized drain")
   }

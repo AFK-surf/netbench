@@ -1,0 +1,71 @@
+[
+  {
+    "variant": "pion",
+    "harness": {
+      "scenario": "raft_log",
+      "conns": 64,
+      "ops": 20000,
+      "errors": 0,
+      "elapsed_s": 0.7926,
+      "ops_per_s": 25231.9,
+      "p50_us": 1864.0,
+      "p95_us": 4978.0,
+      "p99_us": 16556.0,
+      "p999_us": 20365.0,
+      "max_us": 25741.0,
+      "avg_us": 2327.5,
+      "min_idx": 2001,
+      "max_idx": 22000,
+      "idx_contiguous": true,
+      "stat": "STATE 22000 000000feb91625 f1=[STATE 22000 22000 000000feb91625] f2=[STATE 22000 22000 000000feb91625]"
+    },
+    "strace_file": "results/strace_raft_pion.txt",
+    "strace_text": "% time     seconds  usecs/call     calls    errors syscall\n------ ----------- ----------- --------- --------- ------------------\n 27.75    1.176318          42     27751           sendto\n 24.55    1.040660         806      1290       422 futex\n 19.31    0.818240          32     24834           recvfrom\n 13.94    0.591005          46     12625           epoll_wait\n  7.30    0.309456          29     10610           write\n  6.85    0.290119          27     10609           read\n  0.07    0.002831          32        87           close\n  0.06    0.002718          17       156           epoll_ctl\n  0.06    0.002472          34        72         6 accept4\n  0.05    0.002100          14       144           fcntl\n  0.03    0.001225          16        76           setsockopt\n  0.01    0.000327          32        10           madvise\n  0.01    0.000295          19        15           munmap\n  0.00    0.000207           7        27           rt_sigprocmask\n  0.00    0.000111          18         6           epoll_create1\n  0.00    0.000064           2        27           mmap\n  0.00    0.000059           9         6           socket\n  0.00    0.000038          12         3           openat\n  0.00    0.000009           0        15           mprotect\n  0.00    0.000007           2         3           fstat\n  0.00    0.000006           1         4           bind\n  0.00    0.000005           1         4           listen\n  0.00    0.000005           0         7           rseq\n  0.00    0.000004           0         7           set_robust_list\n  0.00    0.000000           0         3           brk\n  0.00    0.000000           0         2           rt_sigaction\n  0.00    0.000000           0         2           pread64\n  0.00    0.000000           0         1         1 access\n  0.00    0.000000           0         2           connect\n  0.00    0.000000           0         1           execve\n  0.00    0.000000           0         1           arch_prctl\n  0.00    0.000000           0         1           sched_getaffinity\n  0.00    0.000000           0         1           set_tid_address\n  0.00    0.000000           0         6           eventfd2\n  0.00    0.000000           0         1           prlimit64\n  0.00    0.000000           0         2           getrandom\n  0.00    0.000000           0         6           clone3\n------ ----------- ----------- --------- --------- ------------------\n100.00    4.238281          47     88417       429 total\n"
+  },
+  {
+    "variant": "raft_b344_c3",
+    "harness": {
+      "scenario": "raft_log",
+      "conns": 64,
+      "ops": 20000,
+      "errors": 0,
+      "elapsed_s": 0.4914,
+      "ops_per_s": 40702.6,
+      "p50_us": 1016.0,
+      "p95_us": 3461.0,
+      "p99_us": 9337.0,
+      "p999_us": 20317.0,
+      "max_us": 21490.0,
+      "avg_us": 1386.3,
+      "min_idx": 2001,
+      "max_idx": 22000,
+      "idx_contiguous": true,
+      "stat": "STATE 22000 000000d78f3f95 f1=[STATE 22000 22000 000000d78f3f95] f2=[STATE 22000 22000 000000d78f3f95]"
+    },
+    "strace_file": "results/strace_raft_raft_b344_c3.txt",
+    "strace_text": "% time     seconds  usecs/call     calls    errors syscall\n------ ----------- ----------- --------- --------- ------------------\n 46.15    0.815028          28     28779           sendto\n 35.93    0.634558        2611       243        48 futex\n 12.01    0.212003          37      5606        20 io_uring_enter\n  2.51    0.044343          15      2796           write\n  1.69    0.029877          15      1967           read\n  0.82    0.014455          15       906           clock_gettime\n  0.41    0.007228          60       119           mprotect\n  0.18    0.003252          35        91           close\n  0.10    0.001750          23        74         8 accept4\n  0.09    0.001501         107        14         6 openat\n  0.02    0.000309           8        37           mmap\n  0.01    0.000206          12        16           munmap\n  0.01    0.000204          17        12           brk\n  0.01    0.000185           9        20           rt_sigprocmask\n  0.01    0.000171          21         8           fstat\n  0.01    0.000120          40         3           clone3\n  0.01    0.000111           7        15         1 madvise\n  0.00    0.000088          22         4           io_uring_setup\n  0.00    0.000071          35         2         2 connect\n  0.00    0.000052           5         9           sigaltstack\n  0.00    0.000050           7         7           eventfd2\n  0.00    0.000044          11         4           socket\n  0.00    0.000036           9         4           membarrier\n  0.00    0.000035           7         5           setsockopt\n  0.00    0.000029           7         4           rseq\n  0.00    0.000028           7         4           fcntl\n  0.00    0.000026          13         2           listen\n  0.00    0.000021           5         4           set_robust_list\n  0.00    0.000019           6         3           rt_sigaction\n  0.00    0.000019           9         2           shutdown\n  0.00    0.000017           8         2           bind\n  0.00    0.000016           8         2           getsockopt\n  0.00    0.000007           7         1           poll\n  0.00    0.000006           3         2           getrandom\n  0.00    0.000005           5         1           sched_getaffinity\n  0.00    0.000000           0         2           pread64\n  0.00    0.000000           0         1         1 access\n  0.00    0.000000           0         1           socketpair\n  0.00    0.000000           0         1           execve\n  0.00    0.000000           0         1           arch_prctl\n  0.00    0.000000           0         1           set_tid_address\n  0.00    0.000000           0         1           prlimit64\n  0.00    0.000000           0         1           io_uring_register\n------ ----------- ----------- --------- --------- ------------------\n100.00    1.765870          43     40777        86 total\n"
+  },
+  {
+    "variant": "raft_lane_batch",
+    "harness": {
+      "scenario": "raft_log",
+      "conns": 64,
+      "ops": 20000,
+      "errors": 0,
+      "elapsed_s": 0.7101,
+      "ops_per_s": 28163.7,
+      "p50_us": 1662.0,
+      "p95_us": 4477.0,
+      "p99_us": 5934.0,
+      "p999_us": 8972.0,
+      "max_us": 10588.0,
+      "avg_us": 2029.2,
+      "min_idx": 2001,
+      "max_idx": 22000,
+      "idx_contiguous": true,
+      "stat": "STATE 22000 00000012e6b90d f1=[STATE 22000 22000 00000012e6b90d] f2=[STATE 22000 22000 00000012e6b90d]"
+    },
+    "strace_file": "results/strace_raft_raft_lane_batch.txt",
+    "strace_text": "% time     seconds  usecs/call     calls    errors syscall\n------ ----------- ----------- --------- --------- ------------------\n 37.58    1.954081         208      9382      1459 futex\n 35.59    1.850676         108     17026           io_uring_enter\n 17.11    0.889615          33     26430           sendto\n  5.19    0.269687          22     11875           write\n  4.26    0.221396          19     11452           read\n  0.09    0.004921          39       124           close\n  0.08    0.004028          26       153           mprotect\n  0.03    0.001705          34        49           munmap\n  0.03    0.001568          34        45         1 madvise\n  0.01    0.000500          38        13           membarrier\n  0.01    0.000496           5        92        26 accept4\n  0.01    0.000405           4        85           mmap\n  0.00    0.000146          29         5           shutdown\n  0.00    0.000115           6        18           sigaltstack\n  0.00    0.000065           2        32           rt_sigprocmask\n  0.00    0.000029           1        15         6 openat\n  0.00    0.000021          21         1           sched_yield\n  0.00    0.000000           0         8           fstat\n  0.00    0.000000           0         1           poll\n  0.00    0.000000           0         3           brk\n  0.00    0.000000           0         3           rt_sigaction\n  0.00    0.000000           0         2           pread64\n  0.00    0.000000           0         1         1 access\n  0.00    0.000000           0         7           socket\n  0.00    0.000000           0         2         2 connect\n  0.00    0.000000           0         5           bind\n  0.00    0.000000           0         5           listen\n  0.00    0.000000           0         6           socketpair\n  0.00    0.000000           0        15           setsockopt\n  0.00    0.000000           0         2           getsockopt\n  0.00    0.000000           0         1           execve\n  0.00    0.000000           0         4           fcntl\n  0.00    0.000000           0         1           arch_prctl\n  0.00    0.000000           0         1           sched_getaffinity\n  0.00    0.000000           0         1           set_tid_address\n  0.00    0.000000           0         8           set_robust_list\n  0.00    0.000000           0        18           eventfd2\n  0.00    0.000000           0         1           prlimit64\n  0.00    0.000000           0         2           getrandom\n  0.00    0.000000           0         8           rseq\n  0.00    0.000000           0        12           io_uring_setup\n  0.00    0.000000           0         6           io_uring_register\n  0.00    0.000000           0         7           clone3\n------ ----------- ----------- --------- --------- ------------------\n100.00    5.199454          67     76927      1495 total\n"
+  }
+]

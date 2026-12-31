@@ -1,0 +1,108 @@
+{
+  "pionc_version": "pionc 0.4.2 (amd64_sysv, abi pionc-v0.54, self-hosted) git_rev=052cf6d59dfa2d7e75afd29a7776168c477fe9b7 compiler_id=v1:7fb4c433f6ce3c077ebd50c8121ab7f2386ca68acb1b0ce77e6cfdd3913998cc:df1d1edb8360bff9f8d5d16de21612ecd592ecb061ce1dbc31e66c4e334d00bb qbe_src_id=deba96224e0f0ba0a12b4eda81f8d17a0973772969f15a5c87644d7f8d5bb4bd",
+  "ld_version": "GNU ld (GNU Binutils for Debian) 2.44",
+  "gcc_version": "gcc (Debian 14.2.0-19) 14.2.0",
+  "kernel": "6.12.122+deb13-amd64",
+  "cpu_model": "AMD Ryzen 7 7745HX with Radeon Graphics",
+  "nproc": 16,
+  "netbench_rev": "5cf386fb25130476486149a59ebbcfc9fe55c060",
+  "aio_rev": "b344d3751f278a3714c8cdda4a95ba3de398b272",
+  "binaries": {
+    "pion": {
+      "kv_cluster": {
+        "path": "impl/pion/bin/kv_cluster",
+        "bytes": 82408,
+        "stripped_bytes": 69552,
+        "sha256": "8d89e4170ae040e933668fb57b010ff5dfff2956b2c45c1643e859496e1b031d",
+        "stripped_sha256": "447d464902c1555b87c0c44a4dce84215cfa14d7e8cde38119de901057c6bc70"
+      },
+      "pubsub_mesh": {
+        "path": "impl/pion/bin/pubsub_mesh",
+        "bytes": 77440,
+        "stripped_bytes": 65480,
+        "sha256": "e941520a64241e00457f314e05686b3b07e5a728d04e2f5b2ad33d3872ad50e0",
+        "stripped_sha256": "5f807adb24316291b3cc4d472ebd06138b4dd4df22b3e5469a5397870b0894b6"
+      },
+      "raft_log": {
+        "path": "impl/pion/bin/raft_log",
+        "bytes": 77904,
+        "stripped_bytes": 65472,
+        "sha256": "93f24f17094d67a905e7b63dcec182fee6c23a95a212e76215b59447a4b82fdc",
+        "stripped_sha256": "6dbf1b936911a080b4dddf0a912a6883b3cec1705d1e88d7593a78b6bdc358ff"
+      },
+      "gateway_mesh": {
+        "path": "impl/pion/bin/gateway_mesh",
+        "bytes": 107080,
+        "stripped_bytes": 90376,
+        "sha256": "4f65d3b8555d7d59dd09fb447d40cfb58bc6d3672a4edd4d0d212a68a997c068",
+        "stripped_sha256": "3d2be8dc0c63338f7657ec2b0870ce780ba0071b07b19a47465e1a568d4e51ca"
+      }
+    },
+    "pion_aio": {
+      "kv_cluster": {
+        "path": "impl/pion_aio/bin/kv_cluster",
+        "bytes": 283232,
+        "stripped_bytes": 246912,
+        "sha256": "8af2bc74fd7c27c0f78eef977448a20dfef35df3b778eb3e5aa7c3fc175142d8",
+        "stripped_sha256": "7445579afad2afa5fdc2a99b5ad4fcdea874715af3dc1d89bc7ed51dfdc1d947"
+      },
+      "pubsub_mesh": {
+        "path": "impl/pion_aio/bin/pubsub_mesh",
+        "bytes": 283368,
+        "stripped_bytes": 246816,
+        "sha256": "c6ba7adb7de4a005555c1af20dbbf8f20c6140feca6e230c49a380cb2424dc8d",
+        "stripped_sha256": "5663673a729f24437c4a5c0a21e33d6e3b6e531df23b985e15cd687068dcb287"
+      },
+      "raft_log": {
+        "path": "impl/pion_aio/bin/raft_log",
+        "bytes": 286936,
+        "stripped_bytes": 250936,
+        "sha256": "0d55879e670294361740a6b65f9b22eeb877c4d794afad40f33bf87bbdd06876",
+        "stripped_sha256": "e8df0f9d9a6d5cf5d18cea70ffeca2a294004c757c8a9cf550fe4d354ab310b0"
+      },
+      "gateway_mesh": {
+        "path": "impl/pion_aio/bin/gateway_mesh",
+        "bytes": 317808,
+        "stripped_bytes": 275824,
+        "sha256": "b376b0fafcdcd654207735cc90c46f627fbd8bb5aa5f6d3ad8725d3882d1d7f6",
+        "stripped_sha256": "53c1824cbd44ec9e1537ed7cf29e9c5d68a710db77005478fe73ba61f928ebf4"
+      }
+    },
+    "raft_lane_batch": {
+      "raft_log": {
+        "path": "impl/pion_aio/bin/raft_log",
+        "bytes": 305000,
+        "stripped_bytes": 267320,
+        "sha256": "33aac349778cc2a1a7332d4505c1a3169f987f15bf833d0e4db5b022b51279ce",
+        "stripped_sha256": "000b3b2a08f871f6119d098cf158051416536a2a9b813361d6bb97089a9ae750"
+      }
+    }
+  },
+  "harness": {
+    "bench_raft": {
+      "path": "harness/bench_raft",
+      "sha256": "7d4dae5c88598d3ee416b84175f5b9c4d396a40f82ed6242f5db59923b788c6e"
+    },
+    "bench_pubsub": {
+      "path": "harness/bench_pubsub",
+      "sha256": "df493971ee4e900c18bfbabbb36f3697d28c9d9f2e9655056859c231635bcff7"
+    },
+    "bench_gateway": {
+      "path": "harness/bench_gateway",
+      "sha256": "1c8f58f6a2db4043ea7563ec184fc8cf8d422f4af922e0302c83709ff6c62fe0"
+    },
+    "bench_kv": {
+      "path": "harness/bench_kv",
+      "sha256": "0efdd01b81dd162f2b09fa03f343beb0daafb945db52c61f58ce007668e934c6"
+    },
+    "cpu_burner": {
+      "path": "harness/cpu_burner",
+      "sha256": "dc35775090aaaac3b3da7f7a9b2156b9f1e3a50bdb416c3d7503769f08d55c07"
+    },
+    "rss_wrap": {
+      "path": "harness/rss_wrap",
+      "sha256": "0883988d96db3c71559acca15769efc4678533cb06f86f68ad5eb67656f930c4"
+    }
+  },
+  "rusage_wrap_sha256": "0a78879f0b2e33815caf378afcbfdf1e4aad5049df9bd76b4ae7a63859182441"
+}

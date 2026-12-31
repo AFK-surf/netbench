@@ -1,3 +1,82 @@
+# Wave 5 (`pionc 0.4.2` + `aio` `b344d375` closure fixes + `pubsub_peer_try` — quiet 920-run AB/BA)
+
+**2026-12-31 · `pion-native` `b344d3751f278a3714c8cdda4a95ba3de398b272` (`AFK-surf/pion-native#1023` still open; `aio` pin unchanged) · `pionc 0.4.2` (`052cf6d59dfa2d7e75afd29a7776168c477fe9b7`, `compiler_id=v1:7fb4c433f6ce3c077ebd50c8121ab7f2386ca68acb1b0ce77e6cfdd3913998cc:df1d1edb8360bff9f8d5d16de21612ecd592ecb061ce1dbc31e66c4e334d00bb`, `qbe_src_id=deba96224e0f0ba0a12b4eda81f8d17a0973772969f15a5c87644d7f8d5bb4bd`) · Linux x86_64.**
+
+> **Status: PR #14 Wave 5 quiet 920-run (460-pair) AB/BA evaluation (`cpu_before_pct` `0.00%..9.82%`, median `0.25%`, `920/920 < 10.0%`; `cpu_during_pct` `12.28%..82.32%`, median `26.99%`; `cpu_after_pct` `0.00%..97.84%`, median `0.31%`, with `18/920` post-run spikes `>= 20%` retained unaltered).**
+>
+> **Important calibration note:** `>= -5%` is a **self-set** non-inferiority bar used to classify cells:
+> * **`达标`** (pass): 95% bootstrap CI lower bound `>= -5%` — **`7/10`** cells (`kv_cluster` normal/oversub4c, `pubsub_mesh` normal/oversub4c, `gateway_mesh` oversub4c, `gateway_mesh_hol` normal/oversub4c).
+> * **`未定`** (inconclusive): paired-median point estimate `>= -5%` but 95% CI lower bound `< -5%` — **`2/10`** cells (`raft_log` normal `-3.40% [-7.81%, +3.54%]`, `gateway_mesh` normal `-3.45% [-6.29%, -0.30%]`).
+> * **`未达标`** (miss): paired-median point estimate `< -5%` — **`1/10`** cell (`raft_log` oversub4c `-15.66% [-20.42%, -13.40%]`, `3/40` wins).
+>
+> All 920 rows match the exact R2 binary SHA-256s recorded in [build_manifest.json](raw/pion_aio_slice8_wave5/build_manifest.json) (after PR #14 R2 rebuilt `kv_cluster` and `raft_log`, `kv_cluster` 120 runs and `raft_log` 260 runs were re-run against the exact R2 binaries and merged into the archive so every `(variant, app)` pair has a single SHA-256). No unproven runtime ceilings are claimed.
+
+## What changed
+
+* **`impl/pion_aio/wire/src/rpc.pion`**: added `Pool::force_close(p, io, lane)` to close the link socket and wake all pending callers under lock during bounded shutdown.
+* **`impl/pion_aio/kv_cluster/src/main.pion` & `src/shutdown_test.pion`**:
+  * Extracted `send_q_shard(io, pi, oi, di)` and added `shutdown_shards_bounded(io, pools, timeout_ms)` (`client()` passes `2000L`) using `clock_monotonic_us()` for an absolute deadline.
+  * Starts the deadline timer first and returns immediately if `io.start(tg, ...)` returns `Err(_)`; treats every non-`Canceled` `match sleep_res` branch as expired and calls `force_close` on unfinished shards; falls back sequentially on the caller fiber for any shard whose `io.start(wg, ...)` returns `Err(_)`.
+  * Added 2 `test "..." (w : World)` unit tests (`shutdown_test.pion`) verifying low-task caller fallback (`tasks=7` healthy -> `true`, `q==3`; `tasks=8` silent shard -> `false`, `q==3`, timer-bounded) and immediate `false` on timer start failure (`tasks=6`, `q==0`).
+* **`impl/pion_aio/pubsub_mesh/src/main.pion` (`pubsub_peer_try`)**:
+  * Parameterized `drain_chan_loop(..., use_try : Bool)`; `peer_writer_loop` (single-writer per peer connection) uses `o.flush_try(io, c)` while `sub_writer_loop` stays on `o.flush(io, c)`. Strict V9 per-`PUB` `PUBOK` flushing is unchanged; stripped binary delta is `+0 B`.
+* **`impl/pion_aio/raft_log/src/main.pion` & `src/frame_queue_test.pion`**:
+  * Extracted `drain_frame_batch(c, fid, emit : (Bytes, Int, Int) -> Unit) -> Bool` keeping the strict **64 complete frames per batch** cap (`while taken < 64`) and releasing single oversized chunks (`|| last.buf.buf.length() > 65536`) back to `16 KiB` when idle.
+  * Added `frame_queue_test.pion` (2 `test` blocks covering 129×9000 B `64/64/1` dequeue with 19-chunk compaction, empty reuse, oversized chunk release, and byte-exact mixed `small + big` verification).
+  * Inventory of the 7 `*_fast` helper functions retained in `raft_log/src/main.pion`: `find_sp_fast`, `parse_i64_fast`, `out_str_fast`, `out_byte_fast`, `out_int_fast`, `out_hex_fast`, and `out_bytes_fast`.
+* **`impl/pion_aio/bench_slice8.py` & `impl/pion_aio/verify.py`**:
+  * `bench_slice8.py`: tracks `hist_backend_modes[(var, bin_app)]` so `gateway_mesh_hol` shares backend-mode checks with `gateway_mesh`.
+  * `verify.py`: `select.select` shared `< 1.0s` deadline in `verify_quorum()` (normal 3-B & 1-lane silent-shard `502` test); exact `9000 B` payloads at frames 1 & 65 in `verify_raft_adversarial()`; `.min(8192)` check in both `drain_frame_batch` and `follower_writer` with `fw_nc.count("drain_frame_batch(") == 1`; whole-group `gateway_mesh_hol` negative cases in `verify_bench_slice8_backend_mode_guard()`; `_resolve_pionc()` + `verify_pion_unit_tests()` running `pionc test --locked --only-pkg --json` for both `raft_log` and `kv_cluster` and asserting all 4 expected test names pass.
+
+## Elimination & ablation ledger (Wave 5 Stages A / B / C-1)
+
+| Experiment | Comparison (paired, 20k bootstrap) | Throughput med-ratio / paired-med `[95% CI]` (`W/n`) | Latency / syscall evidence | Decision |
+| --- | --- | ---: | --- | --- |
+| Stage A `raft_lane_batch` (`n=20`) | `raft_log` `normal` vs `pion` | `-26.23%` / `-28.85% [-31.63%, -18.72%]` (`0/20`) | `p50 +49.01%`, `p99 +223.34%`; `futex 9,382` vs `243`, `io_uring_enter 17,026` vs `5,606` (vs `raft_b344_c3`) | **Eliminated** (not merged) |
+| Stage A `raft_lane_batch` (`n=20`) | `raft_log` `oversub4c` vs `pion` | `-17.70%` / `-16.94% [-22.21%, -9.53%]` (`1/20`) | `p99 +15.46%`; vs `raft_b344_c3` paired `-7.66%` (`8/20`), `cpu_s +12.98%` | **Eliminated** (not merged) |
+| Stage B-1 `gw_auth_be_try` (`n=20`) | `gateway_mesh` `normal` vs `gw_base` | `-8.36%` / `-5.82% [-8.37%, -1.01%]` (`5/20`) | `auth` `io_uring_enter 29,697 -> 3,010` (`sendto 32,000`), `backend0` `8,348 -> 2,081` (`sendto 15,786`), yet `normal` regressed vs `gw_base` and `-12.58%` vs `pion` | **Eliminated** (not merged) |
+| Stage B-2 `pubsub_peer_try` (`n=20`) | `pubsub_mesh` `oversub4c` vs `pubsub_base` | `-1.49%` / `-7.62% [-21.38%, +10.42%]` (`7/20`) | `p50 -19.14%`, `p99 -37.89% [-54.64%, -15.48%]`, `remote_p99 -36.77% [-54.29%, -13.04%]`, `RSS -3.00%`; vs `pion` `+3.18% / +1.98%` (`11/20`) | **Kept** (`+0 B`) |
+| Stage C-1 `pubsub_peer_try` (`n=14` partial) | `pubsub_mesh` `normal` vs `pion` / `pubsub_base` | vs `pion`: `+7.11%` / `+3.93% [-8.33%, +23.06%]` (`10/14`); vs `base`: `+10.54%` / `-7.04% [-34.48%, +23.67%]` (`7/14`) | vs `pion`: `p99 -31.70%`, `remote_p99 -31.91%`, `cpu_s -23.64%` | **Confirmed kept** |
+
+## Final 920-run (460-pair) AB/BA table (`pion_aio` vs `pion`, `pionc 0.4.2`, `workers=4`)
+
+**Raw archive (sanitized, PII/path-scanned):**
+* [w5c_final_920.jsonl](raw/pion_aio_slice8_wave5/w5c_final_920.jsonl) (920 rows, SHA-256 `8c6657c372e6513bb1410550b0c17d6c9f2e0bbc5d90f1d99f0a0c9a4619ec22`)
+* [build_manifest.json](raw/pion_aio_slice8_wave5/build_manifest.json)
+* Exploration & diagnostic archives: [step1_raft_20.jsonl](raw/pion_aio_slice8_wave5/step1_raft_20.jsonl), [step2_pubsub_40.jsonl](raw/pion_aio_slice8_wave5/step2_pubsub_40.jsonl), [step2_gateway_40.jsonl](raw/pion_aio_slice8_wave5/step2_gateway_40.jsonl), [step1_strace.json](raw/pion_aio_slice8_wave5/step1_strace.json), [step2_diag.json](raw/pion_aio_slice8_wave5/step2_diag.json), [stage_a_build_manifest.json](raw/pion_aio_slice8_wave5/stage_a_build_manifest.json), [w5b_b1_gateway.jsonl](raw/pion_aio_slice8_wave5/w5b_b1_gateway.jsonl), [w5b_b2_pubsub.jsonl](raw/pion_aio_slice8_wave5/w5b_b2_pubsub.jsonl), [w5b_strace.json](raw/pion_aio_slice8_wave5/w5b_strace.json), [stage_b_build_manifest.json](raw/pion_aio_slice8_wave5/stage_b_build_manifest.json), [w5c_pubsub_normal_partial14.jsonl](raw/pion_aio_slice8_wave5/w5c_pubsub_normal_partial14.jsonl).
+
+Checks on `w5c_final_920.jsonl`: `rows=920/920`, `errors=0`, `bad_exit=0`, `xor_bad=0`, `raft_bad=0`, `aio_nodes=1620`, `bad_fds=0`, `cpu_before_pct=0.00%..9.82% (med 0.25%)`, `cpu_after_pct=0.00%..97.84% (med 0.31%, 18/920 >= 20%)`, 8/8 `(variant, app)` single-SHA matches against `build_manifest.json`.
+
+| Scenario / regime | n | `pion_aio` med `[min..max]` | `pion` med `[min..max]` | med-ratio | paired-med `[95% CI]` | Wins | P50 / P99 (`aio` vs `pion`, ms) | CPU s (`aio` vs `pion`) | RSS MiB (`aio` vs `pion`) | Stripped KB (`aio` vs `pion`) | Gate (`-5%`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `kv_cluster` `normal` | 30/30 | 296,477.8 `[215.3k..361.6k]` | 224,368.8 `[177.2k..325.3k]` | +32.14% | +37.24% `[+25.82%, +44.62%]` | `29/30` | 0.37/16.18 vs 0.59/16.49 | 1.501 vs 2.010 | 16.11 vs 8.01 | 245.12 vs 67.92 | 达标 |
+| `kv_cluster` `oversub4c` | 30/30 | 172,404.5 `[140.1k..212.5k]` | 135,481.3 `[90.3k..152.7k]` | +27.25% | +26.30% `[+22.83%, +32.08%]` | `30/30` | 0.76/8.33 vs 1.23/8.54 | 1.187 vs 1.518 | 17.52 vs 9.46 | 245.12 vs 67.92 | 达标 |
+| `pubsub_mesh` `normal` | 40/40 | 2,951,827.6 `[1.82M..4.82M]` | 2,795,092.4 `[1.42M..3.27M]` | +5.61% | +5.41% `[-2.30%, +18.12%]` | `23/40` | 2.44/33.95 vs 1.59/40.22 (`rem`) | 0.876 vs 1.094 | 25.98 vs 19.68 | 241.03 vs 63.95 | 达标 |
+| `pubsub_mesh` `oversub4c` | 50/50 | 1,664,458.0 `[1.06M..2.23M]` | 1,557,484.8 `[535.8k..1.99M]` | +6.87% | +7.66% `[-2.56%, +14.19%]` | `29/50` | 3.66/22.90 vs 2.60/24.57 (`rem`) | 0.551 vs 0.573 | 28.91 vs 17.38 | 241.03 vs 63.95 | 达标 |
+| `raft_log` `normal` | 90/90 | 183,786.2 `[116.3k..267.4k]` | 197,242.6 `[124.7k..257.5k]` | -6.82% | -3.40% `[-7.81%, +3.54%]` | `41/90` | 0.19/0.77 vs 0.17/1.07 | 1.194 vs 1.509 | 30.14 vs 29.97 | 245.05 vs 63.94 | 未定 |
+| `raft_log` `oversub4c` | 40/40 | 73,569.5 `[37.9k..84.8k]` | 88,922.2 `[66.2k..106.1k]` | -17.27% | -15.66% `[-20.42%, -13.40%]` | `3/40` | 0.52/6.12 vs 0.50/4.84 | 0.945 vs 1.090 | 30.38 vs 27.46 | 245.05 vs 63.94 | 未达标 |
+| `gateway_mesh` `normal` | 60/60 | 151,496.8 `[100.5k..185.7k]` | 154,143.0 `[98.1k..210.8k]` | -1.72% | -3.45% `[-6.29%, -0.30%]` | `22/60` | 0.34/11.21 (`H:13.32`) vs 0.45/8.25 (`H:10.97`) | 1.529 vs 1.663 | 12.66 vs 6.68 | 269.36 vs 88.26 | 未定 |
+| `gateway_mesh` `oversub4c` | 40/40 | 54,648.6 `[20.5k..62.9k]` | 49,751.1 `[13.1k..62.5k]` | +9.84% | +9.19% `[+5.05%, +12.89%]` | `33/40` | 1.58/9.05 (`H:9.62`) vs 1.87/9.46 (`H:9.81`) | 1.097 vs 1.252 | 13.48 vs 7.78 | 269.36 vs 88.26 | 达标 |
+| `gateway_mesh_hol` `normal` | 40/40 | 47,385.8 `[37.2k..53.9k]` | 48,227.9 `[29.3k..54.2k]` | -1.75% | +0.24% `[-4.33%, +4.32%]` | `21/40` | 1.65/13.28 (`H:15.74`) vs 1.68/15.53 (`H:18.93`) | 1.155 vs 1.164 | 12.59 vs 6.64 | 269.36 vs 88.26 | 达标 |
+| `gateway_mesh_hol` `oversub4c` | 40/40 | 16,045.3 `[7.9k..17.6k]` | 16,294.5 `[10.8k..17.8k]` | -1.53% | -0.98% `[-3.54%, +0.77%]` | `16/40` | 6.50/22.81 (`H:34.23`) vs 6.33/24.39 (`H:35.91`) | 1.021 vs 1.043 | 13.41 vs 7.78 | 269.36 vs 88.26 | 达标 |
+
+Median `vcsw` / `ivcsw` (`pion_aio` vs `pion`): `kv_cluster/normal` `28,266 / 62` vs `58,404 / 93`; `kv_cluster/oversub4c` `17,842 / 5,435` vs `44,184 / 28,830`; `pubsub_mesh/normal` `7,949 / 2,910` vs `6,364 / 4,666`; `pubsub_mesh/oversub4c` `6,409 / 2,862` vs `4,048 / 1,178`; `raft_log/normal` `13,848 / 28` vs `46,956 / 56`; `raft_log/oversub4c` `14,977 / 4,545` vs `42,141 / 21,214`; `gateway_mesh/normal` `31,654 / 320` vs `39,616 / 486`; `gateway_mesh/oversub4c` `21,554 / 6,054` vs `34,960 / 13,586`; `gateway_mesh_hol/normal` `8,564 / 207` vs `9,780 / 243`; `gateway_mesh_hol/oversub4c` `7,226 / 1,864` vs `7,030 / 1,892`.
+
+## Code size, binaries & SHA-256 (`pionc 0.4.2` `052cf6d5` + `aio b344d375`, R2 rebuild)
+
+| Variant / Package | built / stripped (B) | R2 note vs R1 | Unstripped SHA-256 | Stripped SHA-256 |
+| --- | ---: | --- | --- | --- |
+| `pion_aio` `kv_cluster` | 287,968 / **251,008** | `+0 B` stripped (R2 `main.pion` fix) | `3944260b2ef195e819a077111e7127a024dcb1b59d726058ccf82af111b83e6c` | `9e61ed0cbef3675f11ba91b35e9ff64785aac71e9ad54f57830c7a5b2770ca2` |
+| `pion_aio` `pubsub_mesh` | 283,368 / **246,816** | Byte-identical to R1 (`+0 B` vs base) | `d660c1baf7093369f7820276a040fb8bda54dac57fa5823d69eb7a2bc4f5979b` | `719f9fda84044afac63838473187b48e2ac83bcb34171bbb7ce3890300107f36` |
+| `pion_aio` `raft_log` | 287,072 / **250,936** | `+0 B` stripped (deterministic rebuild across 4 builds after R2 test edit) | `238b72fd1fa12bff2dceffa5c50bdb7a7b23121dde385175d0b271efa3053a6d` | `7173e4740f278af8ef7cf3fe9567f649759ed3ca13292a2503a9d6fd325f6626` |
+| `pion_aio` `gateway_mesh` | 317,808 / **275,824** | Byte-identical to R1 | `d5e1b22af162e8b630daacdbac3098a53b9445c3917edf7220ee6cd97a4350ac` | `0c2146abf0e7d8b82f5c54ec00203c15137ef4cfbc8bcf8524c67c3030d81491` |
+| `pion` `kv_cluster` | 82,408 / **69,552** | Byte-identical to R1 | `8d89e4170ae040e933668fb57b010ff5dfff2956b2c45c1643e859496e1b031d` | `447d464902c1555b87c0c44a4dce84215cfa14d7e8cde38119de901057c6bc70` |
+| `pion` `pubsub_mesh` | 77,440 / **65,480** | Byte-identical to R1 | `e941520a64241e00457f314e05686b3b07e5a728d04e2f5b2ad33d3872ad50e0` | `5f807adb24316291b3cc4d472ebd06138b4dd4df22b3e5469a5397870b0894b6` |
+| `pion` `raft_log` | 77,904 / **65,472** | Byte-identical to R1 | `93f24f17094d67a905e7b63dcec182fee6c23a95a212e76215b59447a4b82fdc` | `6dbf1b936911a080b4dddf0a912a6883b3cec1705d1e88d7593a78b6bdc358ff` |
+| `pion` `gateway_mesh` | 107,080 / **90,376** | Byte-identical to R1 | `4f65d3b8555d7d59dd09fb447d40cfb58bc6d3672a4edd4d0d212a68a997c068` | `3d2be8dc0c63338f7657ec2b0870ce780ba0071b07b19a47465e1a568d4e51ca` |
+
+---
+
 # Wave 3 (`aio` `b344d375` / `#1009` v3 + `kv_cluster` lanes + `raft_log` C3/F2 64-frame chunked queue — quiet 320-run Williams A/B)
 
 **2026-12-31 · `pion-native` `b344d3751f278a3714c8cdda4a95ba3de398b272` (includes `#968`, `#992`, `#977`, `aio-v0.15.7`, and `#1009` v3) · Pion `0.3.3` (`4c83b2b7a2d3cbca29de5e73acd630a435b48377`, GCC 14.2.0 / GNU ld 2.44) · Go `1.24.4` · AMD Ryzen 7 7745HX (16 threads), Linux 6.12.122+deb13-amd64.**
