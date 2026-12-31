@@ -169,6 +169,24 @@ val struct CommitResult { ok : Bool; index : Int64; crc : Int64 }
 val struct WakeItem { ch : Channel[CommitResult]; res : CommitResult }
 val struct CtrlWaiter { expect_bye : Bool; ch : Channel[String] }
 
+struct FrameChunk {
+  buf : wire::Out
+  lens : Array[Int]
+  mut bhead : Int
+  mut lhead : Int
+}
+
+fn new_frame_chunk(cap : Int) -> FrameChunk {
+  FrameChunk::{ buf: wire::out(cap), lens: Array::with_capacity(64), bhead: 0, lhead: 0 }
+}
+
+fn reset_frame_chunk(ch : FrameChunk) -> Unit {
+  ch.buf.len = 0
+  ch.bhead = 0
+  ch.lens.clear()
+  ch.lhead = 0
+}
+
 struct FollowerState {
   mut last_idx : Int64
   mut applied_idx : Int64
@@ -247,8 +265,9 @@ struct LeaderCore {
   mut commit_idx : Int64
   mut state_hash : Int64
   match_idx : Array[Int64]
-  f_head : Array[Int]
-  f_out : Array[wire::Out]
+  f_q : Array[Array[FrameChunk]]
+  f_qhead : Array[Int]
+  f_frames : Array[Int]
   dead : Array[Bool]
   mut dead_followers : Int
   mut closing : Bool
@@ -265,11 +284,27 @@ struct Leader {
   crc_tab : ImmArray[Int64]
 }
 
+fn push_frame(core : LeaderCore, fid : Int, src : Bytes, len : Int) -> Bool {
+  let was_empty = core.f_frames[fid] == 0
+  let q = core.f_q[fid]
+  let mut tail = q[q.length() - 1]
+  if tail.lens.length() > 0 && (len > 65536 || tail.buf.len > 65536 - len) {
+    let cap = if len > 65536 { len } else { 65536 }
+    q.push(new_frame_chunk(cap))
+    tail = q[q.length() - 1]
+  }
+  tail.buf.ensure(len)
+  src.blit_to(tail.buf.buf, 0, tail.buf.len, len)
+  tail.buf.len = tail.buf.len + len
+  tail.lens.push(len)
+  core.f_frames[fid] = core.f_frames[fid] + 1
+  was_empty
+}
+
 fn wake_if_needed(ld : Leader, w0 : Bool, w1 : Bool) -> Unit {
   if w0 { let _ = ld.f_wake[0].try_send(()) }
   if w1 { let _ = ld.f_wake[1].try_send(()) }
 }
-
 
 fn mark_follower_dead(ld : Leader, fid : Int) -> Unit {
   let wakes : Array[WakeItem] = []
@@ -278,8 +313,11 @@ fn mark_follower_dead(ld : Leader, fid : Int) -> Unit {
     if c.dead[fid] { return }
     c.dead[fid] = true
     c.dead_followers = c.dead_followers + 1
-    c.f_out[fid].len = 0
-    c.f_head[fid] = 0
+    let q = c.f_q[fid]
+    q.clear()
+    q.push(new_frame_chunk(16384))
+    c.f_qhead[fid] = 0
+    c.f_frames[fid] = 0
     let cq = c.ctrl_q[fid]
     let hd = c.ctrl_head[fid]
     for i in hd..<cq.length() { ctrls.push(cq[i].ch) }
@@ -317,32 +355,60 @@ fn follower_writer(io : aio::Io, ld : Leader, fid : Int, conn : aio::Conn) -> Un
   let mut write_ok = true
   while io.take(ld.f_wake[fid]) is Ok(Some(_)) {
     while true {
-      // Drain up to 8192 bytes into private buffer `o` under lock (safe for both cores=1 and cores>1).
+      // Drain at most 64 complete frames per batch into private buffer `o` under lock
+      // (strict parity with Go / hand-written Pion / docs/REPORT.md).
       let more = ld.core.with_lock(fn(c) {
         o.reset()
-        let fo = c.f_out[fid]
-        let hd = c.f_head[fid]
-        let avail = fo.len - hd
-        if avail <= 0 { return false }
-        let take = avail.min(8192)
-        o.ensure(take)
-        fo.buf.blit_to(o.buf, hd, o.len, take)
-        o.len = o.len + take
-        let nh = hd + take
-        if nh >= fo.len {
-          fo.len = 0
-          c.f_head[fid] = 0
+        let q = c.f_q[fid]
+        let mut qh = c.f_qhead[fid]
+        let mut taken = 0
+        while taken < 64 && c.f_frames[fid] > 0 {
+          let ch = q[qh]
+          if ch.lhead >= ch.lens.length() {
+            reset_frame_chunk(ch)
+            if qh + 1 < q.length() {
+              qh = qh + 1
+              continue
+            }
+            break
+          }
+          let flen = ch.lens[ch.lhead]
+          o.ensure(flen)
+          ch.buf.buf.blit_to(o.buf, ch.bhead, o.len, flen)
+          o.len = o.len + flen
+          ch.bhead = ch.bhead + flen
+          ch.lhead = ch.lhead + 1
+          c.f_frames[fid] = c.f_frames[fid] - 1
+          taken = taken + 1
+          if ch.lhead >= ch.lens.length() {
+            reset_frame_chunk(ch)
+            if qh + 1 < q.length() {
+              qh = qh + 1
+            }
+          }
+        }
+        if c.f_frames[fid] == 0 {
+          let last = q[q.length() - 1]
+          reset_frame_chunk(last)
+          if q.length() > 1 {
+            let keep = if last.buf.buf.length() > 65536 { new_frame_chunk(16384) } else { last }
+            q.clear()
+            q.push(keep)
+          }
+          c.f_qhead[fid] = 0
           false
         } else {
-          let rem = fo.len - nh
-          if nh >= 4096 && (nh >= rem || fo.len >= fo.buf.length() - 256) {
-            let fbuf = fo.buf
-            let mut ci = 0
-            while ci < rem { fbuf[ci] = fbuf[nh + ci]; ci = ci + 1 }
-            fo.len = rem
-            c.f_head[fid] = 0
+          if qh >= 16 && qh * 2 >= q.length() {
+            let nq : Array[FrameChunk] = Array::with_capacity(q.length() - qh + 4)
+            let mut ci = qh
+            while ci < q.length() {
+              nq.push(q[ci])
+              ci = ci + 1
+            }
+            c.f_q[fid] = nq
+            c.f_qhead[fid] = 0
           } else {
-            c.f_head[fid] = nh
+            c.f_qhead[fid] = qh
           }
           true
         }
@@ -472,23 +538,10 @@ fn leader_client(io : aio::Io, l : aio::Listener, c : aio::Conn, ld : Leader) ->
         let crc = crc32_ranges(ld.crc_tab, ab.buf, idx_lo, idx_hi, ab_op_lo, ab_op_lo + op_len)
         core.wal.push(WalEntry::{ index: idx, crc: crc, op: op })
         core.waiters.push(Some(ch))
-        let alen = ab.len
         let mut w0 = false
         let mut w1 = false
-        if !core.dead[0] {
-          let fo = core.f_out[0]
-          w0 = fo.len == core.f_head[0]
-          fo.ensure(alen)
-          ab.buf.blit_to(fo.buf, 0, fo.len, alen)
-          fo.len = fo.len + alen
-        }
-        if !core.dead[1] {
-          let fo = core.f_out[1]
-          w1 = fo.len == core.f_head[1]
-          fo.ensure(alen)
-          ab.buf.blit_to(fo.buf, 0, fo.len, alen)
-          fo.len = fo.len + alen
-        }
+        if !core.dead[0] { w0 = push_frame(core, 0, ab.buf, ab.len) }
+        if !core.dead[1] { w1 = push_frame(core, 1, ab.buf, ab.len) }
         (true, w0, w1)
       })
       if !ok { break }
@@ -518,20 +571,12 @@ fn leader_client(io : aio::Io, l : aio::Listener, c : aio::Conn, ld : Leader) ->
         let mut l1 = false
         if !core.dead[0] {
           l0 = true
-          w0 = core.f_out[0].len == core.f_head[0]
-          let slen0 = ab.len
-          core.f_out[0].ensure(slen0)
-          ab.buf.blit_to(core.f_out[0].buf, 0, core.f_out[0].len, slen0)
-          core.f_out[0].len = core.f_out[0].len + slen0
+          w0 = push_frame(core, 0, ab.buf, ab.len)
           core.ctrl_q[0].push(CtrlWaiter::{ expect_bye: false, ch: c0 })
         }
         if !core.dead[1] {
           l1 = true
-          w1 = core.f_out[1].len == core.f_head[1]
-          let slen1 = ab.len
-          core.f_out[1].ensure(slen1)
-          ab.buf.blit_to(core.f_out[1].buf, 0, core.f_out[1].len, slen1)
-          core.f_out[1].len = core.f_out[1].len + slen1
+          w1 = push_frame(core, 1, ab.buf, ab.len)
           core.ctrl_q[1].push(CtrlWaiter::{ expect_bye: false, ch: c1 })
         }
         (true, ci, core.state_hash, w0, w1, l0, l1)
@@ -570,20 +615,12 @@ fn leader_client(io : aio::Io, l : aio::Listener, c : aio::Conn, ld : Leader) ->
         let mut l1 = false
         if !core.dead[0] {
           l0 = true
-          w0 = core.f_out[0].len == core.f_head[0]
-          let slen0 = ab.len
-          core.f_out[0].ensure(slen0)
-          ab.buf.blit_to(core.f_out[0].buf, 0, core.f_out[0].len, slen0)
-          core.f_out[0].len = core.f_out[0].len + slen0
+          w0 = push_frame(core, 0, ab.buf, ab.len)
           core.ctrl_q[0].push(CtrlWaiter::{ expect_bye: true, ch: c0 })
         }
         if !core.dead[1] {
           l1 = true
-          w1 = core.f_out[1].len == core.f_head[1]
-          let slen1 = ab.len
-          core.f_out[1].ensure(slen1)
-          ab.buf.blit_to(core.f_out[1].buf, 0, core.f_out[1].len, slen1)
-          core.f_out[1].len = core.f_out[1].len + slen1
+          w1 = push_frame(core, 1, ab.buf, ab.len)
           core.ctrl_q[1].push(CtrlWaiter::{ expect_bye: true, ch: c1 })
         }
         (w0, w1, l0, l1)
@@ -627,8 +664,10 @@ pub fn main(w : World) -> Int {
     let c1 = dial_retry(io, f2)?
     let core = LeaderCore::{
       last_idx: 0L, commit_idx: 0L, state_hash: 2166136261L,
-      match_idx: [0L, 0L], f_head: [0, 0],
-      f_out: [wire::out(16384), wire::out(16384)],
+      match_idx: [0L, 0L],
+      f_q: [[new_frame_chunk(16384)], [new_frame_chunk(16384)]],
+      f_qhead: [0, 0],
+      f_frames: [0, 0],
       dead: [false, false], dead_followers: 0, closing: false,
       ctrl_head: [0, 0],
       ctrl_q: [Array::with_capacity(8), Array::with_capacity(8)],
