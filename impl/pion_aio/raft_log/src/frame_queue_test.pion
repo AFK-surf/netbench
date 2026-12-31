@@ -1,0 +1,149 @@
+fn make_test_core() -> LeaderCore {
+  LeaderCore::{
+    last_idx: 0L, commit_idx: 0L, state_hash: 2166136261L,
+    match_idx: [0L, 0L],
+    f_q: [[new_frame_chunk(16384)], [new_frame_chunk(16384)]],
+    f_qhead: [0, 0],
+    f_frames: [0, 0],
+    dead: [false, false], dead_followers: 0, closing: false,
+    ctrl_head: [0, 0],
+    ctrl_q: [Array::with_capacity(4), Array::with_capacity(4)],
+    wal: Array::with_capacity(4), waiters: Array::with_capacity(4),
+    ae_buf: wire::out(256),
+  }
+}
+
+fn fill_pattern(buf : Bytes, frame_idx : Int, len : Int) -> Unit {
+  let mut i = 0
+  while i < len {
+    buf[i] = ((frame_idx * 37 + i * 13 + 7) & 255).to_byte()
+    i = i + 1
+  }
+}
+
+fn check_batch_bytes(out : wire::Out, start_frame : Int, count : Int, flen : Int) -> Unit {
+  if out.len != count * flen {
+    panic("batch byte length mismatch")
+  }
+  let mut f = 0
+  while f < count {
+    let fi = start_frame + f
+    let base = f * flen
+    let mut i = 0
+    while i < flen {
+      let exp = ((fi * 37 + i * 13 + 7) & 255).to_byte()
+      if out.buf[base + i] != exp {
+        panic("batch byte content mismatch")
+      }
+      i = i + 1
+    }
+    f = f + 1
+  }
+}
+
+fn drain_into_out(core : LeaderCore, fid : Int, o : wire::Out) -> Bool {
+  o.reset()
+  drain_frame_batch(core, fid, fn(src, off, flen) {
+    o.ensure(flen)
+    src.blit_to(o.buf, off, o.len, flen)
+    o.len = o.len + flen
+  })
+}
+
+test "FrameChunk 129x9000B dequeues 64/64/1 with 19-chunk compaction" {
+  let core = make_test_core()
+  let flen = 9000
+  let src = Bytes::new(flen)
+  let mut fi = 0
+  while fi < 129 {
+    fill_pattern(src, fi, flen)
+    let _ = push_frame(core, 0, src, flen)
+    fi = fi + 1
+  }
+  // 65536 // 9000 = 7 frames/chunk; ceil(129 / 7) = 19 chunks
+  if core.f_q[0].length() != 19 { panic("expected 19 chunks for 129x9000B") }
+  if core.f_frames[0] != 129 { panic("expected 129 queued frames") }
+
+  let o = wire::out(8192)
+  // Dequeue 1: exact 64 frames, more=true, qhead=9 (64 // 7), no compaction yet
+  let more1 = drain_into_out(core, 0, o)
+  if !more1 { panic("dequeue 1 must report more=true") }
+  check_batch_bytes(o, 0, 64, flen)
+  if core.f_frames[0] != 65 { panic("expected 65 frames remaining after batch 1") }
+  if core.f_qhead[0] != 9 { panic("expected qhead=9 after batch 1") }
+  if core.f_q[0].length() != 19 { panic("expected 19 chunks before compaction") }
+
+  // Dequeue 2: exact 64 frames, more=true, triggers qh=18 >= 16 && qh*2 >= 19 compaction
+  let more2 = drain_into_out(core, 0, o)
+  if !more2 { panic("dequeue 2 must report more=true") }
+  check_batch_bytes(o, 64, 64, flen)
+  if core.f_frames[0] != 1 { panic("expected 1 frame remaining after batch 2") }
+  if core.f_qhead[0] != 0 { panic("expected qhead=0 after compaction") }
+  if core.f_q[0].length() != 1 { panic("expected q.length()==1 after compaction") }
+
+  // Dequeue 3: exact 1 frame, more=false, queue reset to 1 clean reusable chunk
+  let more3 = drain_into_out(core, 0, o)
+  if more3 { panic("dequeue 3 must report more=false") }
+  check_batch_bytes(o, 128, 1, flen)
+  if core.f_frames[0] != 0 { panic("expected 0 frames after batch 3") }
+  if core.f_qhead[0] != 0 { panic("expected qhead=0 after drain") }
+  if core.f_q[0].length() != 1 { panic("expected q.length()==1 after drain") }
+  let kept = core.f_q[0][0]
+  if kept.buf.len != 0 || kept.bhead != 0 || kept.lhead != 0 || kept.lens.length() != 0 {
+    panic("expected reset chunk after drain")
+  }
+  if kept.buf.buf.length() > 65536 {
+    panic("expected normal chunk cap <= 65536")
+  }
+}
+
+test "FrameChunk empty reuse and oversized chunk release to 16 KiB" {
+  let core = make_test_core()
+  let o = wire::out(8192)
+
+  // Normal frame growing chunk within 64 KiB reuses the grown chunk on empty drain.
+  let med_len = 20000
+  let med = Bytes::new(med_len)
+  fill_pattern(med, 3, med_len)
+  let _ = push_frame(core, 0, med, med_len)
+  let grown_cap = core.f_q[0][0].buf.buf.length()
+  if grown_cap < med_len || grown_cap > 65536 { panic("unexpected grown cap") }
+  let more_m = drain_into_out(core, 0, o)
+  if more_m { panic("single medium frame must report more=false") }
+  check_batch_bytes(o, 3, 1, med_len)
+  if core.f_q[0].length() != 1 { panic("expected 1 chunk after medium drain") }
+  if core.f_q[0][0].buf.buf.length() != grown_cap {
+    panic("expected empty drain to reuse non-oversized last chunk")
+  }
+
+  // Case A: small frame + oversized (>65536 B) frame -> 2 chunks -> drained releases back to 16 KiB.
+  let small = Bytes::new(100)
+  fill_pattern(small, 1, 100)
+  let big_len = 70000
+  let big = Bytes::new(big_len)
+  fill_pattern(big, 2, big_len)
+  let _ = push_frame(core, 0, small, 100)
+  let _ = push_frame(core, 0, big, big_len)
+  if core.f_q[0].length() != 2 { panic("expected 2 chunks for small+oversized") }
+  if core.f_q[0][1].buf.buf.length() <= 65536 { panic("expected chunk[1] > 65536") }
+  let more_b = drain_into_out(core, 0, o)
+  if more_b { panic("expected more=false after draining small+oversized") }
+  if o.len != 100 + big_len { panic("expected combined len 100+70000") }
+  if core.f_q[0].length() != 1 || core.f_qhead[0] != 0 || core.f_frames[0] != 0 {
+    panic("expected empty single chunk after oversized drain")
+  }
+  if core.f_q[0][0].buf.buf.length() != 16384 {
+    panic("expected oversized chunk to release back to 16384 B")
+  }
+
+  // Case B: single oversized frame pushed onto empty queue -> drained also releases back to 16 KiB.
+  let _ = push_frame(core, 0, big, big_len)
+  if core.f_q[0].length() != 1 { panic("expected 1 chunk for single oversized") }
+  if core.f_q[0][0].buf.buf.length() <= 65536 { panic("expected chunk[0] > 65536") }
+  let more_s = drain_into_out(core, 0, o)
+  if more_s { panic("expected more=false after draining single oversized") }
+  check_batch_bytes(o, 2, 1, big_len)
+  if core.f_q[0][0].buf.buf.length() != 16384 {
+    panic("expected single oversized chunk to release back to 16384 B")
+  }
+}

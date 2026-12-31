@@ -667,6 +667,7 @@ def summarize_and_validate(jsonl_path: Path, max_cpu_before: float = 15.0) -> No
     workers_set = set()
     gate_sample_set = set()
     aio_revs_by_var = defaultdict(set)
+    hist_backend_modes = defaultdict(set)
     sut_shas = defaultdict(set)
     harness_shas = defaultdict(set)
     built_bytes = defaultdict(set)
@@ -878,6 +879,7 @@ def summarize_and_validate(jsonl_path: Path, max_cpu_before: float = 15.0) -> No
                     f"row {i} ({key}): aio_nodes mismatch (expected {exp_count} roles {sorted(roles)}, got {an!r})"
                 )
             node_min_rings = None
+            row_backend_modes = set()
             for nname, nd in an.items():
                 if (
                     not isinstance(nd, dict)
@@ -902,8 +904,13 @@ def summarize_and_validate(jsonl_path: Path, max_cpu_before: float = 15.0) -> No
                         if flds.get("mode") == "pool":
                             if flds.get("io_cores") != "1" or flds.get("compute_workers") != str(wpn) or fds != 1:
                                 raise ValueError(f"row {i} ({key}): historical aio {aio_rev[:8]} {nname} pool mismatch")
-                        elif flds.get("cores") != str(wpn):
+                            bmode = "pool"
+                        elif flds.get("cores") == str(wpn):
+                            bmode = "cores"
+                        else:
                             raise ValueError(f"row {i} ({key}): historical aio {aio_rev[:8]} {nname} must run cores={wpn} or mode=pool")
+                        row_backend_modes.add(bmode)
+                        hist_backend_modes[(var, sc)].add(bmode)
                 elif aio_rev == AIO_REV_2C44:
                     if sc == "kv_cluster" and "lanes" in flds:
                         raise ValueError(f"row {i} ({key}): aio 2c446ac5 kv_cluster {nname} must not declare lanes=")
@@ -938,6 +945,8 @@ def summarize_and_validate(jsonl_path: Path, max_cpu_before: float = 15.0) -> No
                 total_aio_nodes += 1
             if type(r.get("io_uring_fds")) is not int or r.get("io_uring_fds") != node_min_rings:
                 raise ValueError(f"row {i} ({key}): row io_uring_fds={r.get('io_uring_fds')!r} != node min {node_min_rings}")
+            if len(row_backend_modes) > 1:
+                raise ValueError(f"row {i} ({key}): mixed backend modes within same row: {sorted(row_backend_modes)}")
         elif r.get("aio_nodes") is not None:
             raise ValueError(f"row {i} ({key}): unexpected aio_nodes for runtime={rt!r}")
         if sc == "pubsub_mesh":
@@ -978,6 +987,9 @@ def summarize_and_validate(jsonl_path: Path, max_cpu_before: float = 15.0) -> No
     for k, revs in aio_revs_by_var.items():
         if len(revs) != 1 or not next(iter(revs)):
             raise ValueError(f"inconsistent aio_rev for {k}: {sorted(revs)}")
+    for k, modes in hist_backend_modes.items():
+        if len(modes) != 1:
+            raise ValueError(f"inconsistent historical backend modes for {k}: {sorted(modes)}")
     for k, vals in built_bytes.items():
         if len(vals) != 1:
             raise ValueError(f"inconsistent sut_built_bytes for {k}: {sorted(vals)}")

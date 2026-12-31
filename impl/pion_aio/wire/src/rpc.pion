@@ -144,6 +144,12 @@ pub fn Call::abort(c : Call, io : aio::Io) -> Unit {
   }
 }
 
+pub fn Pool::force_close(p : Pool, io : aio::Io, lane : Int) -> Unit {
+  let link = p.links[lane % p.links.length()]
+  io.close(link.conn)
+  link.pending.with_lock(fn(pending) { close_all(pending) })
+}
+
 pub fn Pool::call_into(p : Pool, io : aio::Io, lane : Int, c : Call, tx : Out, op : String, dst : Out) -> Bool {
   if !p.reserve(lane, c) { return false }
   tx.reset(); tx.str(op); tx.byte(b' '); tx.int(c.id); tx.byte(b'\n')
