@@ -5,12 +5,15 @@ run.py check                      every program at the official test size agains
 run.py bench OUT.jsonl [ROUNDS]   timed rounds (default 5), one JSON line per run
 
 Env: CLBG_FIXTURES, ERL_BIN, NODE_BIN, BUN_BIN; DEADLINE (epoch s) ends the wait for a quiet host (exit 7);
+EXT_MAX (percent): a round counts only if other programs used less CPU than that over the round and less than EXT_MAX + 15
+in every run; it is repeated up to 3 times, then the least disturbed attempt is kept (rejected ones: OUT.jsonl.rejected);
 RESUME=1 keeps the finished rounds already in OUT.jsonl and runs only the missing ones.
 A run that lasts over RUN_LIMIT seconds (default 120) is killed and counts as failed.
 Every timed output must equal BEAM's output for the same input, byte for byte.
 """
 import hashlib, json, os, pathlib, shutil, signal, sys, tempfile, threading, time
 
+TICKS = os.sysconf("SC_CLK_TCK")
 HERE = pathlib.Path(__file__).resolve().parent
 FIX = pathlib.Path(os.environ["CLBG_FIXTURES"])
 RUNTIMES = ["beam", "beamc", "go", "pion", "node", "bun"]
@@ -63,6 +66,12 @@ def cpu():
     return sum(v), v[3] + v[4]
 
 
+def others(a, b, own):
+    """Percent of the machine used between two cpu() samples by anything but our own `own` ticks."""
+    total = b[0] - a[0]
+    return round(100 * max(0, total - (b[1] - a[1]) - own) / max(1, total), 1)
+
+
 def busy(sec):
     a = cpu(); time.sleep(sec); b = cpu()
     return round(100 * (1 - (b[1] - a[1]) / max(1, b[0] - a[0])))
@@ -101,7 +110,8 @@ def main():
                 r = json.loads(x)
                 done.setdefault((r["task"], r["round"]), []).append(x)
             done = {k: v for k, v in done.items() if len(v) == len(RUNTIMES)}
-        with open(sys.argv[2], "w") as log:
+        ext_max = float(os.environ.get("EXT_MAX", "inf"))
+        with open(sys.argv[2], "w") as log, open(sys.argv[2] + ".rejected", "a") as rejected:
             log.writelines(x for v in done.values() for x in v)
             log.flush()
             for task, (_, n) in TASKS.items():
@@ -113,11 +123,24 @@ def main():
                     stdin = d / "in"
                     run("go", "fasta", n, None, stdin)
                 for k in todo:
-                    quiet = gate()
-                    for rt in RUNTIMES[k % 6:] + RUNTIMES[:k % 6]:
-                        r = run(rt, task, "0" if stdin else n, stdin, out)
-                        log.write(json.dumps({"task": task, "n": n, "round": k + 1, "runtime": rt, "gate_busy": quiet, **r}) + "\n")
-                        log.flush()
+                    tries = []
+                    while len(tries) < 4:
+                        quiet, group, mine, start = gate(), [], 0, cpu()
+                        for rt in RUNTIMES[k % 6:] + RUNTIMES[:k % 6]:
+                            a = cpu(); r = run(rt, task, "0" if stdin else n, stdin, out); b = cpu()
+                            own = r["cpu_ms"] / 1e3 * TICKS; mine += own
+                            group.append({"task": task, "n": n, "round": k + 1, "runtime": rt, "gate_busy": quiet, "ext_cpu": others(a, b, own), **r})
+                        ext = others(start, cpu(), mine)
+                        tries.append((ext, group))
+                        if ext < ext_max and all(r["ext_cpu"] < ext_max + 15 for r in group):
+                            break
+                    else:
+                        print("NOT_CLEAN", task, k + 1, [t[0] for t in tries], flush=True)
+                    keep = tries[-1] if len(tries) < 4 else min(tries, key=lambda t: t[0])
+                    for t in tries:
+                        f = log if t is keep else rejected
+                        f.writelines(json.dumps(r) + "\n" for r in t[1])
+                        f.flush()
         rows = [json.loads(x) for x in open(sys.argv[2])]
         total, ref = len(rows), {}
         for r in rows:
