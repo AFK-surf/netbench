@@ -1,5 +1,11 @@
 {
   "pionc_version": "pionc 0.4.2 (amd64_sysv, abi pionc-v0.54, self-hosted) git_rev=052cf6d59dfa2d7e75afd29a7776168c477fe9b7 compiler_id=v1:7fb4c433f6ce3c077ebd50c8121ab7f2386ca68acb1b0ce77e6cfdd3913998cc:df1d1edb8360bff9f8d5d16de21612ecd592ecb061ce1dbc31e66c4e334d00bb qbe_src_id=deba96224e0f0ba0a12b4eda81f8d17a0973772969f15a5c87644d7f8d5bb4bd",
+  "ld_version": "GNU ld (GNU Binutils for Debian) 2.44",
+  "gcc_version": "gcc (Debian 14.2.0-19) 14.2.0",
+  "kernel": "6.12.122+deb13-amd64",
+  "cpu_model": "AMD Ryzen 7 7745HX with Radeon Graphics",
+  "nproc": 16,
+  "netbench_rev": "5cf386fb25130476486149a59ebbcfc9fe55c060",
   "aio_rev": "b344d3751f278a3714c8cdda4a95ba3de398b272",
   "pubsub_peer_try_applied": true,
   "r2_rebuilt": true,
@@ -82,5 +88,6 @@
       "path": "harness/rss_wrap",
       "sha256": "0883988d96db3c71559acca15769efc4678533cb06f86f68ad5eb67656f930c4"
     }
-  }
+  },
+  "rusage_wrap_sha256": "0a78879f0b2e33815caf378afcbfdf1e4aad5049df9bd76b4ae7a63859182441"
 }
