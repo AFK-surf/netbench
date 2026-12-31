@@ -9,12 +9,12 @@
 > * **`未定`** (inconclusive): paired-median point estimate `>= -5%` but 95% CI lower bound `< -5%` — **`2/10`** cells (`raft_log` normal `-3.40% [-7.81%, +3.54%]`, `gateway_mesh` normal `-3.45% [-6.29%, -0.30%]`). Note that `gateway_mesh` `normal`'s entire 95% CI lies below `0`, so it is **statistically slower than `pion`**; `未定` means only that the `-5%` bar itself is unresolved.
 > * **`未达标`** (miss): paired-median point estimate `< -5%` — **`1/10`** cell (`raft_log` oversub4c `-15.66% [-20.42%, -13.40%]`, `3/40` wins).
 >
-> **Latency metrics where `pion_aio` is statistically slower than `pion`** (paired 95% CI lower bound `> 0`, `iters=20000`, `seed=20261231`, computed by `analyze_w5c.py`):
+> **Latency metrics where `pion_aio` is statistically slower than `pion`** (11 of the 70 latency metrics in the archive; 19 are statistically faster; paired 95% CI, `iters=20000`, `seed=20261231`, computed by `analyze_w5c.py c3`):
 > * `pubsub_mesh` `oversub4c`: P50 `+32.36% [+21.38%, +56.15%]` (`3.66` vs `2.60 ms`), remote P50 `+18.86% [+6.77%, +36.80%]` (`4.71` vs `3.78 ms`).
-> * `gateway_mesh` `normal`: fast P99 `+40.94% [+13.54%, +53.39%]` (`11.21` vs `8.25 ms`).
+> * `gateway_mesh` `normal`: fast P95 `+37.65% [+23.52%, +47.14%]` (`2.05` vs `1.51 ms`), fast P99 `+40.94% [+13.54%, +53.39%]` (`11.21` vs `8.25 ms`).
 > * `gateway_mesh_hol` `oversub4c`: fast P50 `+3.80% [+0.15%, +6.20%]` (`6.50` vs `6.33 ms`), heavy P50 `+8.77% [+4.93%, +10.98%]` (`12.63` vs `11.75 ms`).
-> * `raft_log` `normal`: P50 `+9.31% [+5.75%, +18.98%]` (`0.19` vs `0.17 ms`).
-> * `raft_log` `oversub4c`: P99 `+25.89% [+16.76%, +32.59%]` (`6.12` vs `4.84 ms`).
+> * `raft_log` `normal`: P50 `+9.31% [+5.75%, +18.98%]` (`0.19` vs `0.17 ms`), P95 `+23.98% [+13.13%, +30.08%]` (`0.32` vs `0.27 ms`).
+> * `raft_log` `oversub4c`: P95 `+68.42% [+50.78%, +103.22%]` (`3.24` vs `1.83 ms`), P99 `+25.89% [+16.76%, +32.59%]` (`6.12` vs `4.84 ms`), mean `+21.34% [+16.26%, +25.41%]` (`0.84` vs `0.70 ms`).
 >
 > All 920 rows match the exact R2 binary SHA-256s recorded in [build_manifest.json](raw/pion_aio_slice8_wave5/build_manifest.json) (after PR #14 R2 rebuilt `kv_cluster` and `raft_log`, `kv_cluster` 120 runs and `raft_log` 260 runs were re-run against the exact R2 binaries and merged into the archive so every `(variant, app)` pair has a single SHA-256). No unproven runtime ceilings are claimed.
 
@@ -43,7 +43,7 @@
 | Stage A `raft_lane_batch` (`n=20`) | `raft_log` `oversub4c` vs `pion` | `-17.70%` / `-16.94% [-22.21%, -9.53%]` (`1/20`) | `p99 +15.46%`; vs `raft_b344_c3` paired `-7.66%` (`8/20`), `cpu_s +12.98%` | **Eliminated** (not merged) |
 | Stage B-1 `gw_auth_be_try` (`n=20`) | `gateway_mesh` `normal` vs `gw_base` | `-8.36%` / `-5.82% [-8.37%, -1.01%]` (`5/20`) | `auth` `io_uring_enter 29,697 -> 3,010` (`sendto 32,000`), `backend0` `8,348 -> 2,081` (`sendto 15,786`), yet `normal` 95% CI vs `gw_base` lies strictly below `0` (and `-12.58%` vs `pion`) | **Eliminated** (not merged) |
 | Stage B-2 `pubsub_peer_try` (`n=20`) | `pubsub_mesh` `oversub4c` vs `pubsub_base` | `-1.49%` / `-7.62% [-21.38%, +10.42%]` (`7/20`) | `p50 -19.14% [-37.51%, -8.35%]`, `p99 -37.89% [-54.64%, -15.48%]`, `remote_p99 -36.77% [-54.29%, -13.04%]`, `RSS -3.00% [-11.72%, -0.10%]`, `cpu_s +11.09% [-2.32%, +16.71%]` vs `base` (still `-2.97% [-6.34%, +5.53%]` vs `pion`); throughput CI straddles `0` (unlike B-1) | **Kept** (`+0 B`) for `oversub4c` tail gain vs `base` |
-| Stage C-1 `pubsub_peer_try` (`n=14/20`, stopped by the high-load rule) | `pubsub_mesh` `normal` vs `pubsub_base` | `+10.54%` / `-7.04% [-34.48%, +23.67%]` (`7/14`) | vs `base`: `p99 -3.76% [-26.09%, +33.15%]`, `remote_p99 -3.68% [-22.30%, +33.45%]`, `cpu_s +3.16% [-7.52%, +35.02%]` (no measurable difference; throughput CI straddles `0`). The unchanged base already shows `p99 -35.89% [-42.92%, -16.04%]`, `remote_p99 -36.09% [-43.03%, -15.80%]`, `cpu_s -23.48% [-35.14%, -16.39%]` vs `pion`. | **Kept** for the Stage B-2 `oversub4c` tail gain; misses the preset throughput rule vs `base` |
+| Stage C-1 `pubsub_peer_try` (`n=14/20`, stopped by the high-load rule) | `pubsub_mesh` `normal` vs `pubsub_base` | `+10.54%` / `-7.04% [-34.48%, +23.67%]` (`7/14`) | vs `base`: `p99 -3.76% [-26.09%, +33.15%]`, `remote_p99 -3.68% [-22.30%, +33.45%]`, `cpu_s +3.16% [-7.52%, +35.02%]` (no measurable difference; throughput CI straddles `0`). The unchanged base already shows `p99 -35.89% [-42.92%, -16.04%]`, `remote_p99 -36.09% [-43.03%, -15.80%]`, `cpu_s -23.48% [-35.14%, -16.39%]` vs `pion`. | **Kept** manually for the Stage B-2 `oversub4c` tail gain; misses the preset `>= -5%` throughput rule vs `base` |
 
 ## Final 920-run (460-pair) AB/BA table (`pion_aio` vs `pion`, `pionc 0.4.2`, `workers=4`)
 

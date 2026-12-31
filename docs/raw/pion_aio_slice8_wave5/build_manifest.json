@@ -5,7 +5,7 @@
   "kernel": "6.12.122+deb13-amd64",
   "cpu_model": "AMD Ryzen 7 7745HX with Radeon Graphics",
   "nproc": 16,
-  "netbench_rev": "5cf386fb25130476486149a59ebbcfc9fe55c060",
+  "netbench_rev": "72b3196a7f8bc88a849a2efbcea9d34f9099950b",
   "aio_rev": "b344d3751f278a3714c8cdda4a95ba3de398b272",
   "pubsub_peer_try_applied": true,
   "r2_rebuilt": true,

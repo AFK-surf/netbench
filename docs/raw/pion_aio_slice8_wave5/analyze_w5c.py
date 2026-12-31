@@ -107,7 +107,8 @@ def analyze_c1(path: Path) -> None:
 
     mk = "deliveries_per_s"
     for ref in ("pion", "pubsub_base"):
-        print(f"\n=== pubsub_peer_try vs {ref} (n=20, 20k bootstrap) ===")
+        n_pair = len({r.get("round", r.get("pair_id")) for r in by_v["pubsub_peer_try"]} & {r.get("round", r.get("pair_id")) for r in by_v[ref]})
+        print(f"\n=== pubsub_peer_try vs {ref} (n={n_pair}, 20k bootstrap) ===")
         for label, fn in (
             ("throughput (msg/s)", lambda r: float(r[mk])),
             ("p50_us", lambda r: float(r["p50_us"])),
@@ -166,7 +167,18 @@ def analyze_c3(path: Path) -> None:
     shas = defaultdict(set)
     for r in rows:
         by_cell_var[(r["scenario"], r["regime"], r["variant"])].append(r)
-        shas[(r["variant"], r["scenario"])].add(r["sut_binary_sha256"])
+        bin_app = "gateway_mesh" if r["scenario"] == "gateway_mesh_hol" else r["scenario"]
+        shas[(r["variant"], bin_app)].add(r["sut_binary_sha256"])
+
+    manifest_path = path.parent / "build_manifest.json"
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for (var, app), ss in sorted(shas.items()):
+            assert len(ss) == 1, f"multiple SHAs for {(var, app)}: {sorted(ss)}"
+            got = next(iter(ss))
+            exp = manifest["binaries"][var][app]["sha256"]
+            assert got == exp, f"SHA mismatch for {(var, app)}: got {got} != manifest {exp}"
+        print(f"build_manifest SHA check OK: {len(shas)}/8 (variant, app) pairs match")
 
     print("\n| Scenario / regime | n | `pion_aio` med `[min..max]` | `pion` med `[min..max]` | med-ratio | paired-med `[95% CI]` | Wins | P50 / P99 (`aio` vs `pion`, ms) | CPU s (`aio` vs `pion`) | RSS MiB (`aio` vs `pion`) | Gate (-5%) |")
     print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
@@ -208,6 +220,27 @@ def analyze_c3(path: Path) -> None:
             f"{st['med_b']:,.1f} `[{fmt(min(vp))}..{fmt(max(vp))}]` | {st['med_ratio_pct']:+.2f}% | "
             f"{st['paired_med_pct']:+.2f}% `[{st['ci_lo']:+.2f}%, {st['ci_hi']:+.2f}%]` | `{st['wins']}/{st['n']}` | "
             f"{lat} | {ca:.3f} vs {cp:.3f} | {mra:.2f} vs {mrp:.2f} | {gate} |"
+        )
+
+    total_lat = 0
+    slower_lat = []
+    faster_lat = 0
+    for (sc, reg) in EXPECTED_C3:
+        ra = by_cell_var[(sc, reg, "pion_aio")]
+        rp = by_cell_var[(sc, reg, "pion")]
+        for k in sorted(k for k in ra[0] if k.endswith("_us") and isinstance(ra[0][k], (int, float))):
+            total_lat += 1
+            st_l = pct_delta_stats(ra, rp, lambda r, lk=k: float(r[lk]))
+            if st_l["ci_lo"] > 0:
+                slower_lat.append((sc, reg, k, st_l))
+            elif st_l["ci_hi"] < 0:
+                faster_lat += 1
+    print(f"\nLatency metrics (*_us): {len(slower_lat)}/{total_lat} statistically slower (ci_lo > 0), {faster_lat}/{total_lat} faster (ci_hi < 0)")
+    for sc, reg, k, st_l in slower_lat:
+        print(
+            f"  slower: {sc} {reg} {k}: {st_l['paired_med_pct']:+.2f}% "
+            f"[{st_l['ci_lo']:+.2f}%, {st_l['ci_hi']:+.2f}%] "
+            f"({st_l['med_a'] / 1e3:.2f} vs {st_l['med_b'] / 1e3:.2f} ms)"
         )
 
 
