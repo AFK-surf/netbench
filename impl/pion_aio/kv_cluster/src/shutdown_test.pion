@@ -1,0 +1,126 @@
+import "aio"
+import "wire"
+
+fn mock_shard(io : aio::Io, l : aio::Listener, reply_b : Bool, ready : AtomicInt, q_seen : AtomicInt) -> Unit {
+  match io.accept(l) {
+    Ok(c) => {
+      let _ = ready.fetch_add(1)
+      let r = wire::reader(io, c, capacity=256)
+      let o = wire::out(64)
+      while r.line_range() {
+        let s1 = wire::find_sp(r.buf, r.lo, r.hi)
+        if s1 == r.lo + 1 && r.buf[r.lo] == b'Q' {
+          let _ = q_seen.fetch_add(1)
+          if reply_b {
+            o.reset()
+            o.str("B ")
+            o.bytes(r.buf, s1 + 1, r.hi)
+            o.byte(b'\n')
+            let _ = o.flush(io, c)
+            break
+          }
+        }
+      }
+      io.close(c)
+    }
+    Err(_) => {
+      let _ = ready.fetch_add(1)
+    }
+  }
+}
+
+fn must_listen(io : aio::Io) -> aio::Listener {
+  match io.listen("127.0.0.1", 0) {
+    Ok(x) => x
+    Err(e) => panic("listen failed: " + e.message())
+  }
+}
+
+fn must_port(io : aio::Io, l : aio::Listener) -> Int {
+  match io.port(l) {
+    Ok(x) => x
+    Err(e) => panic("port failed: " + e.message())
+  }
+}
+
+fn must_dial(io : aio::Io, g : Option[Scope], port : Int) -> wire::Pool {
+  match wire::dial(io, g, port, 1) {
+    Ok(x) => x
+    Err(e) => panic("dial failed: " + e.message())
+  }
+}
+
+fn run_shutdown_case(w : World, tasks : Int, silent_mask : Int, timeout_ms : Int64) -> (Bool, Int64, Int, Int, Int) {
+  let io = match aio::Io::open(w, backend=aio::Backend::Fibers, tasks~, cores=1) {
+    Ok(x) => x
+    Err(e) => panic("Io::open failed: " + e.message())
+  }
+  let l0 = must_listen(io)
+  let l1 = must_listen(io)
+  let l2 = must_listen(io)
+  let p0 = must_port(io, l0)
+  let p1 = must_port(io, l1)
+  let p2 = must_port(io, l2)
+  let ls = ImmArray::from_array([l0, l1, l2])
+  let ports = ImmArray::from_array([p0, p1, p2])
+  let ready = AtomicInt::new(0)
+  let q0 = AtomicInt::new(0)
+  let q1 = AtomicInt::new(0)
+  let q2 = AtomicInt::new(0)
+  let qs = ImmArray::from_array([q0, q1, q2])
+  let (ok, elapsed_ms) = io.group(fn(sg) {
+    for i in 0..<3 {
+      let li = ls[i]
+      let qi = qs[i]
+      let rep = (silent_mask & (1 << i)) == 0
+      if io.start(sg, fn() { mock_shard(io, li, rep, ready, qi) }) is Err(e) {
+        panic("mock_shard start failed: " + e.message())
+      }
+    }
+    let pool0 = must_dial(io, sg, ports[0])
+    let pool1 = must_dial(io, sg, ports[1])
+    let pool2 = must_dial(io, sg, ports[2])
+    let pools = ImmArray::from_array([pool0, pool1, pool2])
+    let mut waited = 0
+    while ready.load() < 3 && waited < 500 {
+      let _ = io.sleep(1L)
+      waited = waited + 1
+    }
+    if ready.load() != 3 { panic("mock shards did not accept in time") }
+    let t0 = clock_monotonic_us()
+    let r = shutdown_shards_bounded(io, pools, timeout_ms)
+    let ms = (clock_monotonic_us() - t0) / 1000L
+    for i in 0..<3 {
+      pools[i].force_close(io, 0)
+      io.close_listener(ls[i])
+    }
+    io.cancel_group(sg)
+    (r, ms)
+  })
+  let _ = io.shutdown()
+  (ok, elapsed_ms, q0.load(), q1.load(), q2.load())
+}
+
+test "shutdown_shards_bounded falls back to caller under low tasks and stays timer-bounded" (w : World) {
+  // 3 dial readers + 3 mock servers = 6 occupied slots.
+  // tasks=7 leaves only 1 slot (taken by timer) so all 3 shards hit NoConcurrency and run in fallback.
+  let (ok_all, ms_all, qa0, qa1, qa2) = run_shutdown_case(w, 7, 0, 2000L)
+  if !ok_all { panic("expected healthy fallback shutdown to return true") }
+  if qa0 != 1 || qa1 != 1 || qa2 != 1 { panic("expected all 3 healthy shards to receive Q via fallback") }
+  if ms_all >= 1000L { panic("expected healthy fallback shutdown to finish fast (<1000ms)") }
+
+  // tasks=8 leaves 2 slots (timer + 1 shard fiber); silent shard 2 runs in fallback and must be aborted by timer.
+  let (ok_sil, ms_sil, qs0, qs1, qs2) = run_shutdown_case(w, 8, 4, 150L)
+  if ok_sil { panic("expected silent-shard fallback shutdown to return false") }
+  if qs0 != 1 || qs1 != 1 || qs2 != 1 { panic("expected all 3 shards to receive Q before timeout") }
+  if ms_sil < 100L || ms_sil >= 1500L { panic("expected silent-shard fallback shutdown bounded by ~150ms timer") }
+}
+
+test "shutdown_shards_bounded returns false immediately when timer start fails" (w : World) {
+  // 3 dial readers + 3 silent mock servers = 6 occupied slots.
+  // tasks=6 leaves 0 slots so timer io.start(tg, ...) fails with NoConcurrency.
+  let (ok, ms, q0, q1, q2) = run_shutdown_case(w, 6, 7, 2000L)
+  if ok { panic("expected shutdown to return false when timer start fails") }
+  if q0 != 0 || q1 != 0 || q2 != 0 { panic("expected no Q sent when timer could not start") }
+  if ms >= 500L { panic("expected immediate return without waiting when timer start fails") }
+}

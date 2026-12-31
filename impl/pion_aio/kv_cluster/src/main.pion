@@ -85,37 +85,51 @@ fn put_frame(tx : wire::Out, id : Int64, r : wire::Reader, k_lo : Int, k_hi : In
   tx.bytes(r.buf, k_lo, k_hi); tx.byte(b' '); tx.bytes(r.buf, r.b_lo, r.b_hi); tx.byte(b'\n')
 }
 
-fn shutdown_shards_bounded(io : aio::Io, pools : ImmArray[wire::Pool]) -> Bool {
+fn send_q_shard(io : aio::Io, pi : wire::Pool, oi : AtomicInt, di : AtomicInt) -> Unit {
+  let ci = wire::new_call(pi)
+  let tx = wire::out(64)
+  let rx = wire::out(64)
+  if pi.call_into(io, 0, ci, tx, "Q", rx)
+    && rx.len >= 3 && rx.buf[0] == b'B' && rx.buf[1] == b' '
+    && wire::find_sp(rx.buf, 2, rx.len) < 0 {
+    oi.store(1)
+  }
+  di.store(1)
+}
+
+fn shutdown_shards_bounded(io : aio::Io, pools : ImmArray[wire::Pool], timeout_ms : Int64) -> Bool {
+  let deadline_us = clock_monotonic_us() + timeout_ms * 1000L
   let o0 = AtomicInt::new(0); let o1 = AtomicInt::new(0); let o2 = AtomicInt::new(0)
   let d0 = AtomicInt::new(0); let d1 = AtomicInt::new(0); let d2 = AtomicInt::new(0)
+  let oks = ImmArray::from_array([o0, o1, o2])
+  let dns = ImmArray::from_array([d0, d1, d2])
   let _ = io.group(fn(tg) {
-    let _ = io.start(tg, fn() {
-      if io.sleep(2000L) is Ok(_) {
-        if d0.load() == 0 { pools[0].force_close(io, 0) }
-        if d1.load() == 0 { pools[1].force_close(io, 0) }
-        if d2.load() == 0 { pools[2].force_close(io, 0) }
+    if io.start(tg, fn() {
+      let rem_us = deadline_us - clock_monotonic_us()
+      let sleep_res = if rem_us > 0L { io.sleep((rem_us + 999L) / 1000L) } else { Ok(()) }
+      match sleep_res {
+        Err(aio::IoError::Canceled) => ()
+        _ => {
+          if d0.load() == 0 { pools[0].force_close(io, 0) }
+          if d1.load() == 0 { pools[1].force_close(io, 0) }
+          if d2.load() == 0 { pools[2].force_close(io, 0) }
+        }
       }
-    })
+    }) is Err(_) {
+      return
+    }
     let _ = io.group(fn(wg) {
-      let oks = ImmArray::from_array([o0, o1, o2])
-      let dns = ImmArray::from_array([d0, d1, d2])
+      let fallback : Array[Int] = []
       for i in 0..<3 {
         let pi = pools[i]
         let oi = oks[i]
         let di = dns[i]
-        if io.start(wg, fn() {
-          let ci = wire::new_call(pi)
-          let tx = wire::out(64)
-          let rx = wire::out(64)
-          if pi.call_into(io, 0, ci, tx, "Q", rx)
-            && rx.len >= 3 && rx.buf[0] == b'B' && rx.buf[1] == b' '
-            && wire::find_sp(rx.buf, 2, rx.len) < 0 {
-            oi.store(1)
-          }
-          di.store(1)
-        }) is Err(_) {
-          di.store(1)
+        if io.start(wg, fn() { send_q_shard(io, pi, oi, di) }) is Err(_) {
+          fallback.push(i)
         }
+      }
+      for i in fallback {
+        send_q_shard(io, pools[i], oks[i], dns[i])
       }
     })
     io.cancel_group(tg)
@@ -137,7 +151,7 @@ fn client(io : aio::Io, lanes : ImmArray[Lane], c : aio::Conn, pools : ImmArray[
       return
     }
     if wire::eq_str(r.buf, r.m_lo, r.m_hi, "POST") && wire::eq_str(r.buf, r.p_lo, r.p_hi, "/shutdown") {
-      let all_ok = shutdown_shards_bounded(io, pools)
+      let all_ok = shutdown_shards_bounded(io, pools, 2000L)
       if all_ok {
         let _ = wire::reply_str(io, c, out, "BYE", close=true)
       } else {

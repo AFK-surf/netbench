@@ -1,0 +1,62 @@
+{
+  "pionc_version": "pionc 0.4.2 (amd64_sysv, abi pionc-v0.54, self-hosted) git_rev=052cf6d59dfa2d7e75afd29a7776168c477fe9b7 compiler_id=v1:7fb4c433f6ce3c077ebd50c8121ab7f2386ca68acb1b0ce77e6cfdd3913998cc:df1d1edb8360bff9f8d5d16de21612ecd592ecb061ce1dbc31e66c4e334d00bb qbe_src_id=deba96224e0f0ba0a12b4eda81f8d17a0973772969f15a5c87644d7f8d5bb4bd",
+  "ld_version": "GNU ld (GNU Binutils for Debian) 2.44",
+  "gcc_version": "gcc (Debian 14.2.0-19) 14.2.0",
+  "kernel": "6.12.122+deb13-amd64",
+  "netbench_rev": "5cf386fb25130476486149a59ebbcfc9fe55c060",
+  "aio_rev": "b344d3751f278a3714c8cdda4a95ba3de398b272",
+  "binaries": {
+    "pion": {
+      "gateway_mesh": {
+        "path": "impl/pion/bin/gateway_mesh",
+        "bytes": 107080,
+        "stripped_bytes": 90376,
+        "sha256": "4f65d3b8555d7d59dd09fb447d40cfb58bc6d3672a4edd4d0d212a68a997c068",
+        "stripped_sha256": "3d2be8dc0c63338f7657ec2b0870ce780ba0071b07b19a47465e1a568d4e51ca"
+      },
+      "pubsub_mesh": {
+        "path": "impl/pion/bin/pubsub_mesh",
+        "bytes": 77440,
+        "stripped_bytes": 65480,
+        "sha256": "e941520a64241e00457f314e05686b3b07e5a728d04e2f5b2ad33d3872ad50e0",
+        "stripped_sha256": "5f807adb24316291b3cc4d472ebd06138b4dd4df22b3e5469a5397870b0894b6"
+      }
+    },
+    "gw_base": {
+      "gateway_mesh": {
+        "path": "impl/pion_aio/bin/gateway_mesh",
+        "bytes": 317808,
+        "stripped_bytes": 275824,
+        "sha256": "b376b0fafcdcd654207735cc90c46f627fbd8bb5aa5f6d3ad8725d3882d1d7f6",
+        "stripped_sha256": "53c1824cbd44ec9e1537ed7cf29e9c5d68a710db77005478fe73ba61f928ebf4"
+      }
+    },
+    "gw_auth_be_try": {
+      "gateway_mesh": {
+        "path": "impl/pion_aio/bin/gateway_mesh",
+        "bytes": 322176,
+        "stripped_bytes": 279920,
+        "sha256": "bff76d01e9bb7037f3ce85cedebb7788d6d7992645cdc7c9cc68b1e95a51bc4c",
+        "stripped_sha256": "9d3dcea2f2f5dabcef41a880a2868e8ca72dd03db523a418ea591616c11fc189"
+      }
+    },
+    "pubsub_base": {
+      "pubsub_mesh": {
+        "path": "impl/pion_aio/bin/pubsub_mesh",
+        "bytes": 283368,
+        "stripped_bytes": 246816,
+        "sha256": "c6ba7adb7de4a005555c1af20dbbf8f20c6140feca6e230c49a380cb2424dc8d",
+        "stripped_sha256": "5663673a729f24437c4a5c0a21e33d6e3b6e531df23b985e15cd687068dcb287"
+      }
+    },
+    "pubsub_peer_try": {
+      "pubsub_mesh": {
+        "path": "impl/pion_aio/bin/pubsub_mesh",
+        "bytes": 283368,
+        "stripped_bytes": 246816,
+        "sha256": "06b98dc9223c31cd935606a5e77a0c964213ad592694e17d24ab6ea76d8d1b4b",
+        "stripped_sha256": "31c719da000b022e3e9a020090a87e865b3736d641f8448e192c02d35a624398"
+      }
+    }
+  }
+}

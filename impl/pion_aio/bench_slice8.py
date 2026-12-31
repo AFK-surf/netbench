@@ -910,7 +910,7 @@ def summarize_and_validate(jsonl_path: Path, max_cpu_before: float = 15.0) -> No
                         else:
                             raise ValueError(f"row {i} ({key}): historical aio {aio_rev[:8]} {nname} must run cores={wpn} or mode=pool")
                         row_backend_modes.add(bmode)
-                        hist_backend_modes[(var, sc)].add(bmode)
+                        hist_backend_modes[(var, bin_app)].add(bmode)
                 elif aio_rev == AIO_REV_2C44:
                     if sc == "kv_cluster" and "lanes" in flds:
                         raise ValueError(f"row {i} ({key}): aio 2c446ac5 kv_cluster {nname} must not declare lanes=")

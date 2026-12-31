@@ -238,15 +238,48 @@ def verify_quorum():
                     else:
                         b.sendall(b"N " + bid + b"\n")
                         check(client.recv(1), b"")
+            t_sd = time.monotonic()
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
             conn.request("POST", "/shutdown", b"")
-            for shard in range(3):
-                link, rid = receive(shard, b"Q")
+            # Collect all 3 Q requests concurrently within a shared <1.0s deadline before replying B.
+            deadline = t_sd + 1.0
+            pending = {0, 1, 2}
+            bufs = {}
+            q_hits = {}
+            while pending:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise AssertionError(f"timed out waiting for concurrent Q on shards {sorted(pending)}")
+                sock_map = {s: sh for sh in pending for s in peers[sh]}
+                readable, _, _ = select.select(list(sock_map), [], [], rem)
+                if not readable:
+                    raise AssertionError(f"no Q received within deadline for shards {sorted(pending)}")
+                for s in readable:
+                    sh = sock_map[s]
+                    if sh not in pending:
+                        continue
+                    data = bufs.get(s, b"") + s.recv(256)
+                    if not data:
+                        raise AssertionError(f"unexpected EOF on shard {sh} waiting for Q")
+                    bufs[s] = data
+                    if b"\n" in data:
+                        line = data.split(b"\n", 1)[0]
+                        parts = line.split()
+                        check(parts[0], b"Q")
+                        q_hits[sh] = (s, parts[1])
+                        pending.remove(sh)
+            for sh in range(3):
+                link, rid = q_hits[sh]
                 link.sendall(b"B " + rid + b"\n")
-            check(conn.getresponse().status, 200)
+            resp = conn.getresponse()
+            body = resp.read()
+            sd_elapsed = time.monotonic() - t_sd
+            check(resp.status, 200)
+            check(body, b"BYE")
+            check(sd_elapsed < 1.0, True)
             conn.close()
             check(node[1].wait(timeout=5), 0)
-            print("pion_aio W=2 parallel fan-out, delayed ACK and wrong ACK OK")
+            print(f"pion_aio W=2 parallel fan-out, delayed ACK, wrong ACK and concurrent /shutdown ({sd_elapsed:.3f}s) OK")
         finally:
             run_one.wait_and_rss([node], timeout=0.1)
 
@@ -320,19 +353,40 @@ def verify_quorum():
                 c.settimeout(5)
                 t0 = time.monotonic()
                 c.sendall(b"POST /shutdown HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n")
-                # All 3 shards must receive Q concurrently; healthy shards reply B, silent shard stays open & silent.
+                # Collect all 3 Q requests concurrently within a shared <1.0s deadline before replying B to healthy shards.
+                deadline = t0 + 1.0
+                pending = {0, 1, 2}
+                bufs = {i: b"" for i in range(3)}
+                q_ids = {}
+                while pending:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        raise AssertionError(f"timed out waiting for concurrent Q on shards {sorted(pending)}")
+                    sock_map = {peers[i]: i for i in pending}
+                    readable, _, _ = select.select(list(sock_map), [], [], rem)
+                    if not readable:
+                        raise AssertionError(f"no Q received within deadline for shards {sorted(pending)}")
+                    for s in readable:
+                        idx = sock_map[s]
+                        chunk = s.recv(256)
+                        if not chunk:
+                            raise AssertionError(f"unexpected EOF on shard {idx} waiting for Q")
+                        bufs[idx] += chunk
+                        if b"\n" in bufs[idx]:
+                            parts = bufs[idx].split(b"\n", 1)[0].split()
+                            check(parts[0], b"Q")
+                            q_ids[idx] = parts[1]
+                            pending.remove(idx)
                 for idx in range(3):
-                    parts = peers[idx].makefile("rb").readline().split()
-                    check(parts[0], b"Q")
                     if idx != silent_idx:
-                        peers[idx].sendall(b"B " + parts[1] + b"\n")
+                        peers[idx].sendall(b"B " + q_ids[idx] + b"\n")
                 resp = http.client.HTTPResponse(c)
                 resp.begin()
                 body = resp.read()
                 elapsed = time.monotonic() - t0
                 check(resp.status, 502)
                 check(b"BYE" not in body, True)
-                check(1.5 <= elapsed < 5.0, True)
+                check(1.8 <= elapsed < 3.0, True)
             check(node[1].wait(timeout=5), 0)
             with socket.create_server(("127.0.0.1", port)):
                 pass
@@ -1693,7 +1747,13 @@ def verify_raft_adversarial():
             t2.start()
 
             n_frames = 129
-            payloads = [f"p{i:03d}_" + ("x" * 1024) for i in range(1, n_frames + 1)]
+            # Include exact 9000-byte payloads (>8192 B) at frames 1 and 65 to verify untruncated E2E AE delivery.
+            payloads = [
+                f"p{i:03d}_" + ("x" * ((9000 - 5) if i in (1, 65) else 1024))
+                for i in range(1, n_frames + 1)
+            ]
+            check(len(payloads[0]), 9000)
+            check(len(payloads[64]), 9000)
             # Pause reading on c1 until ALL 129 PROPs have committed via leader + follower2.
             with socket.create_connection(("127.0.0.1", lport), timeout=10) as pcli, pcli.makefile("rb") as pf:
                 pcli.settimeout(10)
@@ -2114,8 +2174,11 @@ def verify_no_reply_coalescing():
     fw_nc = re.sub(r"//[^\n]*", "", fw_body)
     if not fw_nc:
         hits.append("raft_log: missing follower_writer function")
-    elif "drain_frame_batch(c, fid," not in fw_nc:
-        hits.append("raft_log: follower_writer must call drain_frame_batch(c, fid, ...)")
+    else:
+        if fw_nc.count("drain_frame_batch(") != 1 or "drain_frame_batch(c, fid," not in fw_nc:
+            hits.append("raft_log: follower_writer must call drain_frame_batch(c, fid, ...) exactly once")
+        if re.search(r"\.min\s*\(\s*8192\s*\)", fw_nc):
+            hits.append("raft_log: follower_writer contains forbidden 8192-byte truncation")
     if hits:
         raise AssertionError(f"disallowed reply/ACK coalescing or batching patterns found: {', '.join(hits)}")
     print("pion_aio static V9 fairness guard OK (4 packages clean, raft ACK direct on_ack, raft writer 64-frame cap)")
@@ -2171,19 +2234,102 @@ def verify_bench_slice8_backend_mode_guard():
             raise AssertionError("bench_slice8 accepted cross-round backend mode switch (line 193)")
         except ValueError as exc:
             check("inconsistent historical backend modes" in str(exc), True)
-    print("bench_slice8 historical backend mode guard (2 negative cases + 4 archives) OK")
+
+        # Cases 3 & 4: switch ALL 16 gateway_mesh_hol rows of 9728de52 (pion_aio_base) and 5299ae32 (pion_aio_new)
+        # to cores=4 while gateway_mesh stays mode=pool -> MUST reject as cross-scenario same-binary mismatch.
+        for label, var_name, rev_prefix in (
+            ("9728de52", "pion_aio_base", "9728de52"),
+            ("5299ae32", "pion_aio_new", "5299ae32"),
+        ):
+            tampered_group = json.loads(json.dumps(base_rows))
+            changed = 0
+            for r in tampered_group:
+                if (
+                    r.get("scenario") == "gateway_mesh_hol"
+                    and r.get("variant") == var_name
+                    and (r.get("aio_rev") or "").startswith(rev_prefix)
+                ):
+                    r["aio_nodes"]["backend0"] = {"io_info": "role=backend backend=fibers cores=4 check_every=0 reason=", "io_uring_fds": 4}
+                    r["aio_nodes"]["backend1"] = {"io_info": "role=backend backend=fibers cores=4 check_every=0 reason=", "io_uring_fds": 4}
+                    r["io_uring_fds"] = min(nd["io_uring_fds"] for nd in r["aio_nodes"].values())
+                    changed += 1
+            check(changed, 16)
+            pg = Path(tmp) / f"cross_sc_{label}.jsonl"
+            pg.write_text("\n".join(json.dumps(r) for r in tampered_group) + "\n", encoding="utf-8")
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    bs8.summarize_and_validate(pg, max_cpu_before=30.0)
+                raise AssertionError(f"bench_slice8 accepted cross-scenario backend mode switch for {label}")
+            except ValueError as exc:
+                check("inconsistent historical backend modes" in str(exc), True)
+    print("bench_slice8 historical backend mode guard (4 negative cases + 4 archives) OK")
 
 
-def verify_raft_frame_queue_unit():
-    """Run real Pion unit tests for raft_log FrameChunk (129x9000B 64/64/1, 19->1 compaction, reuse & >64 KiB release)."""
+def _resolve_pionc() -> str:
+    import os
     import shutil
-    pionc = shutil.which("pionc")
-    if not pionc:
-        raise RuntimeError("pionc not found in PATH (required for raft_log FrameChunk unit tests)")
-    res = subprocess.run([pionc, "test", "--locked", "--only-pkg"], cwd=ROOT / "impl/pion_aio/raft_log", capture_output=True, text=True, timeout=180)
-    if res.returncode != 0:
-        raise AssertionError(f"pionc test failed in raft_log (rc={res.returncode}):\n{res.stdout}\n{res.stderr}")
-    print("pion_aio raft_log FrameChunk Pion unit tests OK")
+    env_p = os.environ.get("PIONC", "").strip()
+    if env_p:
+        p = Path(env_p)
+        resolved = p.resolve() if p.is_absolute() or p.exists() else None
+        if resolved is None:
+            found = shutil.which(env_p)
+            resolved = Path(found).resolve() if found else None
+        if resolved is None or not resolved.is_file():
+            raise RuntimeError(f"PIONC={env_p!r} does not resolve to an executable file")
+        return str(resolved)
+    found = shutil.which("pionc")
+    if not found:
+        raise RuntimeError("pionc not found (set PIONC or add pionc to PATH)")
+    return str(Path(found).resolve())
+
+
+def verify_pion_unit_tests():
+    """Run real Pion unit tests for raft_log and kv_cluster via --json and verify all expected test names ran & passed."""
+    pionc = _resolve_pionc()
+    suites = [
+        (
+            "raft_log",
+            ROOT / "impl/pion_aio/raft_log",
+            [
+                "FrameChunk 129x9000B dequeues 64/64/1 with 19-chunk compaction",
+                "FrameChunk empty reuse and oversized chunk release to 16 KiB",
+            ],
+        ),
+        (
+            "kv_cluster",
+            ROOT / "impl/pion_aio/kv_cluster",
+            [
+                "shutdown_shards_bounded falls back to caller under low tasks and stays timer-bounded",
+                "shutdown_shards_bounded returns false immediately when timer start fails",
+            ],
+        ),
+    ]
+    for pkg, cwd, expected_names in suites:
+        res = subprocess.run(
+            [pionc, "test", "--locked", "--only-pkg", "--json"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if res.returncode != 0:
+            raise AssertionError(f"pionc test --json failed in {pkg} (rc={res.returncode}):\n{res.stdout}\n{res.stderr}")
+        try:
+            payload = json.loads(res.stdout)
+        except json.JSONDecodeError as exc:
+            raise AssertionError(f"invalid JSON from pionc test in {pkg}: {exc}\n{res.stdout}") from exc
+        if payload.get("ok") is not True or payload.get("failed") != 0:
+            raise AssertionError(f"pionc test reported failure in {pkg}: {payload}")
+        tests = payload.get("tests")
+        if not isinstance(tests, list) or not tests:
+            raise AssertionError(f"pionc test returned empty tests list in {pkg}: {payload}")
+        by_name = {t.get("name"): t for t in tests if isinstance(t, dict)}
+        for name in expected_names:
+            entry = by_name.get(name)
+            if entry is None or entry.get("ok") is not True:
+                raise AssertionError(f"missing or failed test {name!r} in {pkg}: {payload}")
+    print("pion_aio Pion unit tests OK (raft_log + kv_cluster, --json verified)")
 
 
 if __name__ == "__main__":
@@ -2204,7 +2350,7 @@ if __name__ == "__main__":
     verify_raft_determinism(runtimes)
     verify_pubsub_adversarial()
     verify_raft_adversarial()
-    verify_raft_frame_queue_unit()
+    verify_pion_unit_tests()
     verify_daily_charts_validation()
     verify_bench_slice8_backend_mode_guard()
     verify_pool_backend()
