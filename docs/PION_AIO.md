@@ -1,3 +1,90 @@
+# Wave 3 (`aio` `b344d375` / `#1009` v3 + `kv_cluster` lanes + `raft_log` C3/F2 64-frame chunked queue — quiet 320-run Williams A/B)
+
+**2026-12-31 · `pion-native` `b344d3751f278a3714c8cdda4a95ba3de398b272` (includes `#968`, `#992`, `#977`, `aio-v0.15.7`, and `#1009` v3) · Pion `0.3.3` (`4c83b2b7a2d3cbca29de5e73acd630a435b48377`, GCC 14.2.0 / GNU ld 2.44) · Go `1.24.4` · AMD Ryzen 7 7745HX (16 threads), Linux 6.12.122+deb13-amd64.**
+
+> **Status: PR #13 quiet 320-run evaluation (`cpu_before` `0.00%..9.73%`, median `0.56%`, `320/320 < 10.0%`).** Primary criterion `median_r(aio_new_r / pion_r - 1) >= -5%` passes **`8/10`** cells by paired same-round median (**`7/10`** by ratio-of-medians), beats `go` (`go1.24.4`) **`10/10`** (`+8.1%` to `+125.2%`), and beats `pion_aio_base` (`2c446ac5`) in **`5/10`** cells (with major gains on `kv_cluster/oversub4c +29.8% / +32.9%` `8/8`, `pubsub_mesh/oversub4c +35.4% / +36.5%` `5/8`, and `raft_log/normal +9.4% / +10.8%` `7/8`). Two cells remain below `-5%` on paired median and are queued for Wave 4: `raft_log/oversub4c` (`-25.7% / -31.0%`, `0/8`, despite lower CPU and 60% fewer `vcsw` / 77% fewer `ivcsw` than `pion`) and `gateway_mesh/normal` (`-13.2% / -9.8%`, `2/8`; source unchanged vs `2c446ac5`).
+
+## What changed
+
+* **Bumped `aio` pin** in `impl/pion_aio/{wire,kv_cluster,pubsub_mesh,raft_log,gateway_mesh}/{pion.toml,pion.lock}` from `2c446ac5fa198d68ade2ddc1208d700e8de49dc1` to **`b344d3751f278a3714c8cdda4a95ba3de398b272`**.
+* **`impl/pion_aio/kv_cluster/src/main.pion`**: switched `coord` and `shard*` to `share_port=true` multi-lane (`cores=<workers> lanes=<workers>`, `io_uring_fds == workers`).
+* **`impl/pion_aio/raft_log/src/main.pion`**:
+  * `leader` runs `cores=min(workers, 3)` (no `lanes=`); `follower*` stay `cores=1`.
+  * `f2` hot-loop optimizations + chunked `FrameChunk` outbound queue (`f_q` / `f_qhead` / `f_frames`) with overflow-safe 64 KiB chunking, strict **64 complete frames per batch** cap (`while taken < 64`) in `follower_writer` matching Go and hand-written Pion, and steady-state zero-alloc reuse of the final chunk.
+  * Strict canonical decimal `idx_canon` guard in `run_follower` so leading zeros (`001`) and tab-padded indices (`\t2`, `3\t`) compute canonical CRC32 and ACK output.
+* **`scripts/run_one.py`, `impl/pion_aio/verify.py`, & `impl/pion_aio/bench_slice8.py`**:
+  * `scripts/run_one.py`: allows `shard`/`coord` `lanes=`; allows `leader` `cores in (min(workers, 3), workers)` for legacy `2c446ac5` baseline compatibility.
+  * `impl/pion_aio/verify.py`: regex static guard verifying `follower_writer` retains `while taken < 64` + `taken = taken + 1` with no `.min(8192)` truncation; 129-frame backlog test with paused `follower1` asserting exact `AE 1 <i> <i-1> <i-1> <op>` on both followers and strict `QUIT`/`BYE` exit; deterministic 1-lane `kv_cluster` PUT-EOF & `/shutdown` `502` test (no `BYE`, immediate port rebind) with 4-lane `verify_quorum` scoped to `success`/`wrong ACK`; `select`-based `verify_rpc`; non-canonical AE follower regression test; banner matrix `20 ok / 25 bad` (incl. `workers=2/3`).
+  * `impl/pion_aio/bench_slice8.py`: explicit 40-hex `KNOWN_AIO_REV_PAIRS` whitelist checked pre-run and offline; universal `lanes=<N> -> io_uring_fds == N` check plus per-rev role checks for `9728de52`, `5299ae32`, `2c446ac5`, and `b344d375`; `--max-cpu-before` (default `15.0`, exclusive with subcommands) and `--validate` alias; default `--max-busy 10.0`; `busy_pct` validates `0 <= di <= dt` (`None` otherwise), `wait_cpu_gate` compares `round(b, 4) < max_busy`, bounded `cpu_after_pct` retry, and optional `cpu_during_pct` omitted when invalid.
+
+**Raw data (single host, zero cross-host mixing):**
+* Experiment (320 runs, 10/10 2-cycle Williams 8-round A/B, SHA-256 `b9941b132b7e4b58253707a02741b89c90207740b70fef2629a2f53fc9f1e714`): [ab_8r_balanced.jsonl](raw/pion_aio_slice8_wave3/ab_8r_balanced.jsonl)
+
+## Balanced 10/10 2-cycle Williams 8-round A/B (320 runs)
+
+Verification:
+* `python3 impl/pion_aio/bench_slice8.py --validate docs/raw/pion_aio_slice8_wave3/ab_8r_balanced.jsonl --max-cpu-before 10` — `VALIDATION PASS: ab_8r_balanced rows=320 cells=10/10 Williams(full-cell started_utc verified, pos=2/2/2/2, pair=4:4)`, `AIO_NODES_VERIFIED=576`, `errors=0`, `CPU_BEFORE=0.00%..9.73% (med 0.56%)`, `CPU_AFTER=0.00%..51.84% (med 0.62%)`, `CPU_DURING=11.69%..43.73% (med 28.00%)`. Nine runs ended with `cpu_after_pct >= 20%` (retained unaltered).
+* Historical archive regression check: Wave 2 `docs/raw/pion_aio_slice8_wave2/ab_8r_balanced.jsonl` passes with `--max-cpu-before 30`; Wave 1 `docs/raw/pion_aio_slice8_balanced/ab_8r_balanced.jsonl` passes with `--max-cpu-before 30`.
+
+| Scenario / regime | Variant | Throughput med `[min..max]` | `new` vs ref med-ratio / paired-med (`W/8`) | P50 / P99 (ms) | CPU s (`u/s`) | RSS MiB | vcsw / ivcsw | Stripped KB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `kv_cluster` `normal` | `pion_aio_base` | 280,358.2 `[260.7k..317.2k]` | +5.7% / +7.8% (`5/8`) | 0.33 / 15.54 | 1.886 (`0.418/1.452`) | 15.69 | 41,126 / 88 | 238.75 |
+| `kv_cluster` `normal` | `pion_aio_new` | 296,463.0 `[197.0k..343.5k]` | — | 0.42 / 14.98 | 1.495 (`0.314/1.221`) | 15.98 | 26,212 / 76 | 247.01 |
+| `kv_cluster` `normal` | `pion` | 211,523.2 `[196.8k..244.4k]` | +40.2% / +37.1% (`7/8`) | 0.60 / 17.84 | 2.112 (`0.343/1.767`) | 8.35 | 60,257 / 148 | 65.50 |
+| `kv_cluster` `normal` | `go` | 207,414.0 `[190.0k..218.7k]` | +42.9% / +48.0% (`7/8`) | 0.92 / 7.02 | 2.910 (`0.796/2.103`) | 40.08 | 66,654 / 463 | 2179.36 |
+| `kv_cluster` `oversub4c` | `pion_aio_base` | 126,280.3 `[116.3k..143.8k]` | +29.8% / +32.9% (`8/8`) | 1.26 / 9.90 | 1.402 (`0.301/1.093`) | 16.70 | 32,764 / 10,803 | 238.75 |
+| `kv_cluster` `oversub4c` | `pion_aio_new` | 163,971.3 `[144.2k..197.8k]` | — | 0.82 / 9.02 | 1.204 (`0.200/0.983`) | 17.55 | 16,869 / 5,021 | 247.01 |
+| `kv_cluster` `oversub4c` | `pion` | 132,874.3 `[117.6k..148.0k]` | +23.4% / +26.9% (`8/8`) | 1.37 / 8.71 | 1.559 (`0.252/1.306`) | 9.71 | 45,502 / 30,850 | 65.50 |
+| `kv_cluster` `oversub4c` | `go` | 72,802.9 `[67.3k..81.3k]` | +125.2% / +122.1% (`8/8`) | 2.60 / 14.18 | 1.863 (`0.471/1.383`) | 41.75 | 29,336 / 6,546 | 2179.36 |
+| `pubsub_mesh` `normal` | `pion_aio_base` | 2,718,260.1 `[2.00M..4.25M]` | -1.3% / -9.8% (`3/8`) | 2.06 / 31.76 (`rem`) | 0.807 (`0.164/0.634`) | 25.17 | 9,530 / 2,580 | 242.85 |
+| `pubsub_mesh` `normal` | `pion_aio_new` | 2,682,659.6 `[1.51M..4.50M]` | — | 2.62 / 43.99 (`rem`) | 0.945 (`0.170/0.754`) | 27.11 | 7,128 / 2,343 | 246.94 |
+| `pubsub_mesh` `normal` | `pion` | 2,544,624.2 `[1.38M..2.85M]` | +5.4% / +19.5% (`5/8`) | 1.52 / 34.43 (`rem`) | 1.193 (`0.194/0.997`) | 17.76 | 8,490 / 4,030 | 61.42 |
+| `pubsub_mesh` `normal` | `go` | 2,182,987.1 `[1.86M..2.36M]` | +22.9% / +20.0% (`7/8`) | 1.27 / 43.19 (`rem`) | 1.425 (`0.396/1.054`) | 150.48 | 2,978 / 2,994 | 2146.60 |
+| `pubsub_mesh` `oversub4c` | `pion_aio_base` | 1,279,410.2 `[1.22M..1.86M]` | +35.4% / +36.5% (`5/8`) | 4.25 / 36.53 (`rem`) | 0.631 (`0.101/0.518`) | 28.37 | 7,822 / 4,274 | 242.85 |
+| `pubsub_mesh` `oversub4c` | `pion_aio_new` | 1,732,315.2 `[1.48M..1.96M]` | — | 4.93 / 32.03 (`rem`) | 0.517 (`0.078/0.442`) | 31.93 | 5,640 / 2,634 | 246.94 |
+| `pubsub_mesh` `oversub4c` | `pion` | 1,698,748.0 `[1.43M..1.98M]` | +2.0% / -4.9% (`3/8`) | 2.43 / 18.52 (`rem`) | 0.557 (`0.083/0.476`) | 16.35 | 3,686 / 1,115 | 61.42 |
+| `pubsub_mesh` `oversub4c` | `go` | 1,137,716.8 `[1.07M..1.32M]` | +52.3% / +44.6% (`8/8`) | 4.28 / 73.71 (`rem`) | 0.891 (`0.223/0.647`) | 181.07 | 1,760 / 527 | 2146.60 |
+| `raft_log` `normal` | `pion_aio_base` | 162,404.3 `[143.2k..209.3k]` | +9.4% / +10.8% (`7/8`) | 0.19 / 1.98 | 1.424 (`0.438/0.969`) | 30.41 | 24,939 / 32 | 238.75 |
+| `raft_log` `normal` | `pion_aio_new` | 177,692.6 `[150.6k..232.2k]` | — | 0.19 / 1.38 | 1.220 (`0.361/0.857`) | 30.22 | 13,187 / 30 | 246.94 |
+| `raft_log` `normal` | `pion` | 185,465.9 `[126.9k..202.4k]` | -4.2% / -1.8% (`4/8`) | 0.17 / 0.84 | 1.609 (`0.340/1.266`) | 29.87 | 48,637 / 54 | 65.51 |
+| `raft_log` `normal` | `go` | 153,638.1 `[111.7k..164.3k]` | +15.7% / +29.1% (`8/8`) | 0.27 / 2.62 | 1.635 (`0.438/1.162`) | 53.61 | 21,354 / 56 | 2171.17 |
+| `raft_log` `oversub4c` | `pion_aio_base` | 71,568.6 `[66.4k..84.0k]` | -7.3% / -8.3% (`2/8`) | 0.54 / 5.71 | 1.009 (`0.238/0.785`) | 30.61 | 20,437 / 6,678 | 238.75 |
+| `raft_log` `oversub4c` | `pion_aio_new` | 66,333.1 `[41.7k..81.6k]` | — | 0.47 / 6.22 | 0.964 (`0.196/0.744`) | 30.55 | 15,500 / 4,353 | 246.94 |
+| `raft_log` `oversub4c` | `pion` | 89,330.6 `[78.8k..105.3k]` | -25.7% / -31.0% (`0/8`) | 0.51 / 4.75 | 1.048 (`0.208/0.827`) | 27.58 | 39,084 / 19,188 | 65.51 |
+| `raft_log` `oversub4c` | `go` | 51,330.9 `[38.1k..56.9k]` | +29.2% / +37.9% (`6/8`) | 0.72 / 7.57 | 1.223 (`0.400/0.826`) | 53.58 | 10,174 / 2,728 | 2171.17 |
+| `gateway_mesh` `normal` | `pion_aio_base` | 133,741.5 `[100.6k..160.9k]` | -3.3% / +1.9% (`4/8`) | 0.35 / 12.17 (`H:11.81`) | 1.598 (`0.711/0.903`) | 12.65 | 32,368 / 281 | 275.93 |
+| `gateway_mesh` `normal` | `pion_aio_new` | 129,385.4 `[120.2k..153.1k]` | — | 0.35 / 11.23 (`H:12.14`) | 1.614 (`0.686/0.934`) | 12.80 | 34,321 / 336 | 275.93 |
+| `gateway_mesh` `normal` | `pion` | 148,976.4 `[132.8k..163.1k]` | -13.2% / -9.8% (`2/8`) | 0.46 / 8.48 (`H:8.97`) | 1.697 (`0.690/0.999`) | 7.10 | 40,140 / 522 | 86.33 |
+| `gateway_mesh` `normal` | `go` | 119,714.3 `[105.6k..132.6k]` | +8.1% / +10.2% (`8/8`) | 0.72 / 6.96 (`H:7.54`) | 2.178 (`1.109/1.054`) | 36.20 | 30,646 / 342 | 2543.91 |
+| `gateway_mesh` `oversub4c` | `pion_aio_base` | 46,535.3 `[17.4k..55.5k]` | +7.0% / -0.7% (`4/8`) | 1.92 / 10.33 (`H:11.05`) | 1.117 (`0.581/0.557`) | 13.60 | 20,085 / 5,190 | 275.93 |
+| `gateway_mesh` `oversub4c` | `pion_aio_new` | 49,806.0 `[26.4k..55.1k]` | — | 1.92 / 9.61 (`H:10.71`) | 1.096 (`0.548/0.551`) | 13.59 | 19,476 / 5,504 | 275.93 |
+| `gateway_mesh` `oversub4c` | `pion` | 49,594.4 `[15.6k..54.2k]` | +0.4% / +1.6% (`5/8`) | 2.03 / 8.93 (`H:9.44`) | 1.262 (`0.526/0.724`) | 8.14 | 29,856 / 11,010 | 86.33 |
+| `gateway_mesh` `oversub4c` | `go` | 31,078.6 `[11.5k..34.3k]` | +60.3% / +59.2% (`7/8`) | 3.21 / 14.33 (`H:14.34`) | 1.568 (`0.907/0.635`) | 44.14 | 13,190 / 3,158 | 2543.91 |
+| `gateway_mesh_hol` `normal` | `pion_aio_base` | 46,734.8 `[33.8k..52.1k]` | -8.6% / -1.6% (`4/8`) | 2.03 / 14.12 (`H:21.91`) | 1.198 (`0.967/0.227`) | 12.69 | 8,700 / 220 | 275.93 |
+| `gateway_mesh_hol` `normal` | `pion_aio_new` | 42,694.2 `[39.6k..47.6k]` | — | 2.01 / 15.24 (`H:18.93`) | 1.206 (`0.984/0.223`) | 12.87 | 8,688 / 182 | 275.93 |
+| `gateway_mesh_hol` `normal` | `pion` | 46,045.7 `[37.2k..50.8k]` | -7.3% / +1.8% (`5/8`) | 1.71 / 17.11 (`H:18.10`) | 1.221 (`0.957/0.231`) | 7.01 | 9,890 / 212 | 86.33 |
+| `gateway_mesh_hol` `normal` | `go` | 30,472.9 `[19.6k..35.5k]` | +40.1% / +42.9% (`8/8`) | 2.28 / 19.89 (`H:24.47`) | 1.778 (`1.449/0.320`) | 36.42 | 7,972 / 329 | 2543.91 |
+| `gateway_mesh_hol` `oversub4c` | `pion_aio_base` | 16,201.5 `[15.0k..17.0k]` | -3.8% / -2.3% (`2/8`) | 6.40 / 21.96 (`H:33.29`) | 1.037 (`0.881/0.153`) | 13.57 | 8,108 / 2,319 | 275.93 |
+| `gateway_mesh_hol` `oversub4c` | `pion_aio_new` | 15,586.7 `[14.4k..16.2k]` | — | 6.90 / 22.05 (`H:34.12`) | 1.052 (`0.904/0.156`) | 13.52 | 7,618 / 1,850 | 275.93 |
+| `gateway_mesh_hol` `oversub4c` | `pion` | 15,824.6 `[13.0k..16.3k]` | -1.5% / -3.2% (`3/8`) | 6.29 / 25.95 (`H:35.11`) | 1.062 (`0.911/0.161`) | 8.19 | 7,375 / 1,878 | 86.33 |
+| `gateway_mesh_hol` `oversub4c` | `go` | 11,669.8 `[10.8k..12.6k]` | +33.6% / +33.3% (`8/8`) | 8.00 / 39.32 (`H:49.03`) | 1.364 (`1.224/0.159`) | 37.44 | 4,167 / 1,338 | 2543.91 |
+
+## Code size, binaries & SHA-256 (`pionc 0.3.3` `4c83b2b7` + `GNU ld 2.44` + `aio b344d375`)
+
+| Variant / Package | built / stripped (B) | Δ stripped vs `2c446ac5` | Unstripped SHA-256 (JSONL match) |
+| --- | ---: | ---: | --- |
+| `pion_aio_new` `kv_cluster` | 283,128 / **247,008** | +8,256 B (`+3.46%`) | `cca4b16eba003d922f1cddad73e95ece0cadb59fb68036891cfde3e33df0f777` |
+| `pion_aio_new` `pubsub_mesh` | 283,424 / **246,944** | +4,096 B (`+1.69%`) | `165e50456f0e49bbe307f584a5c85a96e85a08b09cf5774de562c31ada33470b` |
+| `pion_aio_new` `raft_log` | 282,976 / **246,944** | +8,192 B (`+3.43%`) | `8031e716566f50d049560c44e0bd4c6c1ca60ae643b1fbf297982ff5b1df2fd5` |
+| `pion_aio_new` `gateway_mesh` | 317,616 / **275,928** | +0 B (`0.00%`) | `314444ef51097d2fa0ee87443d56475fe6afc1806c47edfbb5198fcd9f37e793` |
+
+Same-build stripped reference sizes:
+* `pion_aio_base` (`2c446ac5`): `kv_cluster` `238,752 B`, `pubsub_mesh` `242,848 B`, `raft_log` `238,752 B`, `gateway_mesh` `275,928 B`.
+* Hand-written `pion`: `kv_cluster` `65,504 B`, `pubsub_mesh` `61,424 B`, `raft_log` `65,512 B`, `gateway_mesh` `86,328 B`.
+* `go` (`go1.24.4`): `kv_cluster` `2,179,364 B`, `pubsub_mesh` `2,146,596 B`, `raft_log` `2,171,172 B`, `gateway_mesh` `2,543,908 B`.
+
+---
+
 # Wave 2 (`aio` `2c446ac5`: #963 `share_port` lanes + `P1` + strict-V9 `R2` — balanced 320-run Williams A/B)
 
 **2026-12-30 · `pion-native` `2c446ac5fa198d68ade2ddc1208d700e8de49dc1` (includes PR #963 `share_port=true`, PR #961 −4 KB `.bss`, PR #935 −4.65 KB `.text`, PR #933 `Io::try_send`, PR #936 `BatchWaker`, plus #944 `aio v0.15.3`, #941, #929, #914) · Pion `0.3.1` (`fad3cb8cf7`) · Go `1.24.4` · AMD Ryzen 7 7745HX (16 threads), Linux 6.12.122+deb13-amd64, glibc 2.41.**
@@ -35,7 +122,7 @@ Hardware & toolchain: all 16 binaries were built together on one **AMD Ryzen 7 7
 Verification gates:
 * **Gate 1**: `python3 impl/pion_aio/verify.py --runtimes pion_aio` — PASS (static V9 fairness guard clean across all 4 packages with direct Raft `on_ack`, `kv_cluster`/`pubsub_mesh`/`raft_log`/`gateway_mesh`, `4b` single-write & split-packet 2-ACKs with bounded `_expect_raft_quit()` / `4c` early-EOF `socketpair` tests, `verify_banner_and_gateway_guards()` `14 ok / 19 bad` + `aio_info` `lanes` guard + `auth` `rc=2` + partial `/shutdown` HTTP `502`, `verify_pool_backend()` `mode=pool` `(6, 5)` threads + 256 pipelined `SHUT_WR` + RST + flush-on-error, `verify_insched_env()`, `check_every` sweep, quorum, abort reclaim, fragmented lines, protocol guards, large PUTs, and `gen_daily_charts` validation). Note on earlier missing-banner failure: `verify_pool_backend()` previously passed the same node name `"backend"` to both the `pion_aio` and hand-written `pion` spawns in the same temp dir, creating a log-truncation race on `backend.err`; renaming the hand-written Pion node log prefix to `"pion_backend"` fixed the root cause. Note on post-capture startup fix: `gateway_mesh/src/main.pion` added the startup-only `init_err.with_lock` serialization around `READY` publication after the 320-run capture (zero hot-path change; the JSONL and table below record the captured binary unstripped SHA-256 `3199a5f8...`, and the rebuilt `gateway_mesh` re-passed Gate 1 and `gateway_mesh*` Gate 2).
 * **Gate 2**: 10/10 `python3 scripts/run_one.py <sc> pion_aio 4 --quick --audit-nodes --regime <normal|oversub4c>` — PASS (all `errors == 0`, `follower cores=1` / `1` fd, `auth`/`gateway lanes=4` / `4` fds, `backend mode=pool` / `1` fd, banner check PASS); `gateway_mesh` and `gateway_mesh_hol` (`normal`/`oversub4c`) re-passed on the rebuilt post-lock-fix `gateway_mesh` binary.
-* **Gate 3**: `python3 impl/pion_aio/bench_slice8.py --summarize docs/raw/pion_aio_slice8_wave2/ab_8r_balanced.jsonl` — `VALIDATION PASS: ab_8r_balanced rows=320 cells=10/10 Williams(full-cell started_utc verified, pos=2/2/2/2, pair=4:4)`, `AIO_NODES_VERIFIED=576 (all io_uring_fds >= 1; hist={1: 164, 2: 36, 3: 222, 4: 154})`, `errors=0`, `cpu_before_max=29.97% (<30%)`, `CPU_BEFORE=1.13%..29.97% (med 20.93%; 83/320 < 15%)`, `CPU_AFTER=0.00%..93.82% (med 22.60%; 238/320 < 30%, 310/320 < 60%)`. Ten runs ended with `cpu_after_pct >= 60%` (retained unaltered): `kv_cluster normal r1 pion` (`21.55%→61.32%`), `kv_cluster normal r8 pion_aio_base` (`7.20%→66.57%`), `kv_cluster normal r8 pion` (`23.62%→64.35%`), `kv_cluster oversub4c r6 pion_aio_new` (`27.66%→68.17%`), `pubsub_mesh oversub4c r8 pion_aio_new` (`26.11%→93.82%`), `raft_log oversub4c r6 pion_aio_new` (`12.66%→70.18%`), `raft_log oversub4c r8 go` (`16.24%→63.35%`), `gateway_mesh normal r5 pion` (`27.42%→74.31%`), `gateway_mesh oversub4c r2 go` (`15.23%→65.20%`), and `gateway_mesh oversub4c r7 pion_aio_base` (`25.66%→80.39%`).
+* **Gate 3**: `python3 impl/pion_aio/bench_slice8.py --summarize docs/raw/pion_aio_slice8_wave2/ab_8r_balanced.jsonl --max-cpu-before 30` — `VALIDATION PASS: ab_8r_balanced rows=320 cells=10/10 Williams(full-cell started_utc verified, pos=2/2/2/2, pair=4:4)`, `AIO_NODES_VERIFIED=576 (all io_uring_fds >= 1; hist={1: 164, 2: 36, 3: 222, 4: 154})`, `errors=0`, `cpu_before_max=29.97% (<30%)`, `CPU_BEFORE=1.13%..29.97% (med 20.93%; 83/320 < 15%)`, `CPU_AFTER=0.00%..93.82% (med 22.60%; 238/320 < 30%, 310/320 < 60%)`. Ten runs ended with `cpu_after_pct >= 60%` (retained unaltered): `kv_cluster normal r1 pion` (`21.55%→61.32%`), `kv_cluster normal r8 pion_aio_base` (`7.20%→66.57%`), `kv_cluster normal r8 pion` (`23.62%→64.35%`), `kv_cluster oversub4c r6 pion_aio_new` (`27.66%→68.17%`), `pubsub_mesh oversub4c r8 pion_aio_new` (`26.11%→93.82%`), `raft_log oversub4c r6 pion_aio_new` (`12.66%→70.18%`), `raft_log oversub4c r8 go` (`16.24%→63.35%`), `gateway_mesh normal r5 pion` (`27.42%→74.31%`), `gateway_mesh oversub4c r2 go` (`15.23%→65.20%`), and `gateway_mesh oversub4c r7 pion_aio_base` (`25.66%→80.39%`).
 
 | Scenario / regime | Variant | Throughput med `[min..max]` | `new` vs ref med-ratio / paired-med (`W/8`) | P50 / P99 (ms) | CPU s (`u/s`) | RSS MiB | vcsw / ivcsw | Stripped KB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

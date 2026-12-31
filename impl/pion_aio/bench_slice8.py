@@ -91,6 +91,22 @@ def _parse_pct_arg(raw: str) -> float:
     return val
 
 
+def _parse_pos_float(raw: str) -> float:
+    try:
+        val = float(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid positive float {raw!r}") from exc
+    if not math.isfinite(val) or val <= 0.0:
+        raise argparse.ArgumentTypeError(f"value must be finite and > 0, got {raw!r}")
+    return val
+
+
+def _parse_sha1_arg(raw: str) -> str:
+    if not SHA1_RE.fullmatch(raw):
+        raise argparse.ArgumentTypeError(f"aio-rev must be a 40-char lowercase hex SHA, got {raw!r}")
+    return raw
+
+
 def _validate_aio_rev_pair(base_rev: object, new_rev: object, ctx: str) -> None:
     if not isinstance(base_rev, str) or not SHA1_RE.fullmatch(base_rev):
         raise ValueError(f"{ctx}: invalid/non-40-hex base aio_rev={base_rev!r}")
@@ -123,9 +139,10 @@ def cpu_times() -> tuple[int, int]:
 
 def busy_pct(a: tuple[int, int], b: tuple[int, int]) -> float | None:
     dt = b[0] - a[0]
-    if dt <= 0:
+    di = b[1] - a[1]
+    if dt <= 0 or di < 0 or di > dt:
         return None
-    return 100.0 * (1.0 - (b[1] - a[1]) / dt)
+    return 100.0 * (1.0 - di / dt)
 
 
 def wait_cpu_gate(max_busy: float, gate_window: float, poll_sleep: float, max_wait: float):
@@ -565,11 +582,16 @@ def execute_plan(plan: list[dict], out_path: Path, workers: int, max_busy: float
         row["started_utc"] = started
         during = busy_pct(t_before, t_after)
         after_b = busy_pct(t_after, t_after2)
+        retries = 0
         while after_b is None:
+            if retries >= 20:
+                raise RuntimeError("cpu_after_pct sampling failed: invalid /proc/stat delta after 20 retries")
+            retries += 1
             time.sleep(0.05)
             t_after2 = cpu_times()
             after_b = busy_pct(t_after, t_after2)
-        row["cpu_during_pct"] = round(after_b if during is None else during, 4)
+        if during is not None:
+            row["cpu_during_pct"] = round(during, 4)
         row["cpu_after_pct"] = round(after_b, 4)
         row["load1_after"] = round(os.getloadavg()[0], 4)
         with out_path.open("a", encoding="utf-8") as f:
@@ -871,7 +893,18 @@ def summarize_and_validate(jsonl_path: Path, max_cpu_before: float = 15.0) -> No
                     raise ValueError(
                         f"row {i} ({key}): {nname} declared lanes={flds['lanes']} but io_uring_fds={fds}"
                     )
-                if aio_rev == AIO_REV_2C44:
+                if aio_rev in (AIO_REV_9728, AIO_REV_5299):
+                    if "lanes" in flds:
+                        raise ValueError(f"row {i} ({key}): historical aio {aio_rev[:8]} {nname} must not declare lanes=")
+                    if sc == "raft_log" and nname in ("leader", "follower1", "follower2") and flds.get("cores") != str(wpn):
+                        raise ValueError(f"row {i} ({key}): historical aio {aio_rev[:8]} {nname} must run cores={wpn}")
+                    if sc in ("gateway_mesh", "gateway_mesh_hol") and nname.startswith("backend"):
+                        if flds.get("mode") == "pool":
+                            if flds.get("io_cores") != "1" or flds.get("compute_workers") != str(wpn) or fds != 1:
+                                raise ValueError(f"row {i} ({key}): historical aio {aio_rev[:8]} {nname} pool mismatch")
+                        elif flds.get("cores") != str(wpn):
+                            raise ValueError(f"row {i} ({key}): historical aio {aio_rev[:8]} {nname} must run cores={wpn} or mode=pool")
+                elif aio_rev == AIO_REV_2C44:
                     if sc == "kv_cluster" and "lanes" in flds:
                         raise ValueError(f"row {i} ({key}): aio 2c446ac5 kv_cluster {nname} must not declare lanes=")
                     if sc == "raft_log":
@@ -1129,7 +1162,7 @@ def main() -> None:
     mx = ap.add_mutually_exclusive_group()
     mx.add_argument("--summarize", type=Path, help="Validate and summarize a JSONL artifact")
     mx.add_argument("--validate", type=Path, help="Alias for --summarize")
-    ap.add_argument("--max-cpu-before", type=_parse_pct_arg, default=15.0, help="Strict upper bound for cpu_before_pct during validation (default: 15.0, in (0, 100])")
+    ap.add_argument("--max-cpu-before", type=_parse_pct_arg, default=None, help="Strict upper bound for cpu_before_pct during validation (default: 15.0, in (0, 100])")
     sub = ap.add_subparsers(dest="cmd")
 
     pa = sub.add_parser("run-ablation", help="Run 16-run pubsub_mesh dual vs single ablation")
@@ -1138,14 +1171,14 @@ def main() -> None:
     pa.add_argument("--dual-stripped", default="")
     pa.add_argument("--single-bin", required=True)
     pa.add_argument("--single-stripped", default="")
-    pa.add_argument("--aio-rev", required=True)
+    pa.add_argument("--aio-rev", type=_parse_sha1_arg, required=True)
     pa.add_argument("--pionc-version", required=True)
     pa.add_argument("--workers", type=int, default=4)
     pa.add_argument("--max-busy", type=_parse_pct_arg, default=10.0)
-    pa.add_argument("--gate-window", type=float, default=1.0)
-    pa.add_argument("--after-window", type=float, default=0.2)
-    pa.add_argument("--poll-sleep", type=float, default=1.0)
-    pa.add_argument("--max-wait", type=float, default=600.0)
+    pa.add_argument("--gate-window", type=_parse_pos_float, default=1.0)
+    pa.add_argument("--after-window", type=_parse_pos_float, default=0.2)
+    pa.add_argument("--poll-sleep", type=_parse_pos_float, default=1.0)
+    pa.add_argument("--max-wait", type=_parse_pos_float, default=600.0)
     pa.add_argument("--overwrite", action="store_true", help="Replace existing --out file instead of validating/resuming")
 
     pb = sub.add_parser("run-balanced", help="Run 320-run 2-cycle Williams 8-round A/B benchmark")
@@ -1153,18 +1186,21 @@ def main() -> None:
     pb.add_argument("--manifest", type=Path, required=True)
     pb.add_argument("--workers", type=int, default=4)
     pb.add_argument("--max-busy", type=_parse_pct_arg, default=10.0)
-    pb.add_argument("--gate-window", type=float, default=1.0)
-    pb.add_argument("--after-window", type=float, default=0.2)
-    pb.add_argument("--poll-sleep", type=float, default=1.0)
-    pb.add_argument("--max-wait", type=float, default=600.0)
+    pb.add_argument("--gate-window", type=_parse_pos_float, default=1.0)
+    pb.add_argument("--after-window", type=_parse_pos_float, default=0.2)
+    pb.add_argument("--poll-sleep", type=_parse_pos_float, default=1.0)
+    pb.add_argument("--max-wait", type=_parse_pos_float, default=600.0)
     pb.add_argument("--overwrite", action="store_true", help="Replace existing --out file instead of validating/resuming")
 
     args = ap.parse_args()
     target_sum = args.summarize if args.summarize is not None else args.validate
     if target_sum is not None and args.cmd is not None:
         ap.error("--summarize/--validate cannot be combined with a subcommand")
+    if args.cmd is not None and args.max_cpu_before is not None:
+        ap.error("--max-cpu-before is only valid with --summarize/--validate (use --max-busy for subcommands)")
     if target_sum is not None:
-        summarize_and_validate(target_sum, max_cpu_before=args.max_cpu_before)
+        max_cb = 15.0 if args.max_cpu_before is None else args.max_cpu_before
+        summarize_and_validate(target_sum, max_cpu_before=max_cb)
         return
     if args.cmd == "run-ablation":
         plan = make_ablation_plan(

@@ -5,6 +5,7 @@ import asyncio
 import http.client
 import json
 import os
+import re
 import select
 import socket
 import struct
@@ -222,7 +223,7 @@ def verify_quorum():
 
             primary = fnv(b"k0000", 32) % 3
             verify_rpc(port, primary, peers[primary])
-            for outcome in ("success", "wrong ACK", "EOF"):
+            for outcome in ("success", "wrong ACK"):
                 with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
                     client.sendall(b"PUT /kv/k0000 HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc")
                     a, aid = receive(primary, b"P")
@@ -235,11 +236,7 @@ def verify_quorum():
                         response.begin()
                         check((response.status, response.read()), (200, b"OK"))
                     else:
-                        if outcome == "EOF":
-                            peers[(primary + 1) % 3].remove(b)
-                            b.close()
-                        else:
-                            b.sendall(b"N " + bid + b"\n")
+                        b.sendall(b"N " + bid + b"\n")
                         check(client.recv(1), b"")
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
             conn.request("POST", "/shutdown", b"")
@@ -249,7 +246,7 @@ def verify_quorum():
             check(conn.getresponse().status, 200)
             conn.close()
             check(node[1].wait(timeout=5), 0)
-            print("pion_aio W=2 parallel fan-out, delayed ACK, wrong ACK and EOF OK")
+            print("pion_aio W=2 parallel fan-out, delayed ACK and wrong ACK OK")
         finally:
             run_one.wait_and_rss([node], timeout=0.1)
 
@@ -267,17 +264,31 @@ def verify_quorum():
             peers = [stack.enter_context(s.accept()[0]) for s in listeners]
             for p in peers:
                 p.settimeout(3)
-            # Close shard 1 link deterministically before /shutdown.
-            peers[1].close()
-            time.sleep(0.05)
+            def recv1(shard, op):
+                with peers[shard].makefile("rb") as sf:
+                    parts = sf.readline().split()
+                check(parts[0], op)
+                if op == b"P":
+                    check(parts[2:], [b"k0000", b"abc"])
+                return parts[1]
+
+            primary = fnv(b"k0000", 32) % 3
+            rep = (primary + 1) % 3
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as pcli:
+                pcli.settimeout(5)
+                pcli.sendall(b"PUT /kv/k0000 HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc")
+                aid = recv1(primary, b"P")
+                _bid = recv1(rep, b"P")
+                peers[primary].sendall(b"O " + aid + b"\n")
+                check(select.select([pcli], [], [], 0.1)[0], [])
+                peers[rep].close()
+                check(pcli.recv(1), b"")
             with socket.create_connection(("127.0.0.1", port), timeout=5) as c:
                 c.settimeout(5)
                 c.sendall(b"POST /shutdown HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n")
-                for healthy in (0, 2):
-                    with peers[healthy].makefile("rb") as sf:
-                        parts = sf.readline().split()
-                    check(parts[0], b"Q")
-                    peers[healthy].sendall(b"B " + parts[1] + b"\n")
+                for healthy in sorted({0, 1, 2} - {rep}):
+                    rid = recv1(healthy, b"Q")
+                    peers[healthy].sendall(b"B " + rid + b"\n")
                 resp = http.client.HTTPResponse(c)
                 resp.begin()
                 body = resp.read()
@@ -286,7 +297,7 @@ def verify_quorum():
             check(node[1].wait(timeout=5), 0)
             with socket.create_server(("127.0.0.1", port)):
                 pass
-            print("pion_aio kv_cluster 1-lane deterministic EOF /shutdown (502, no BYE, rebindable) OK")
+            print("pion_aio kv_cluster 1-lane deterministic PUT-EOF & /shutdown (502, no BYE, rebindable) OK")
         finally:
             run_one.wait_and_rss([node], timeout=0.1)
 
@@ -1614,24 +1625,26 @@ def verify_raft_adversarial():
 
             f2_errs = []
             f2_seen = []
+            f2_got_quit = False
             def f2_loop():
+                nonlocal f2_got_quit
                 try:
                     with c2.makefile("rb") as f2r:
                         while True:
                             line = f2r.readline()
                             if not line:
-                                break
+                                raise AssertionError("f2 EOF before QUIT")
                             if line == b"QUIT\n":
+                                f2_got_quit = True
                                 c2.sendall(b"BYE\n")
                                 break
                             parts = line.rstrip(b"\r\n").split(b" ", 5)
                             if parts[0] != b"AE" or len(parts) != 6:
                                 raise AssertionError(f"f2 bad frame: {line!r}")
-                            idx_b = parts[2]
-                            op_b = parts[5]
+                            term_b, idx_b, prev_b, commit_b, op_b = parts[1], parts[2], parts[3], parts[4], parts[5]
                             idx_i = int(idx_b)
                             crc = zlib.crc32(idx_b + b":" + op_b) & 0xFFFFFFFF
-                            f2_seen.append((idx_i, op_b))
+                            f2_seen.append((term_b, idx_b, prev_b, commit_b, op_b))
                             c2.sendall(f"ACK 1 {idx_i} {crc:08x}\n".encode())
                 except Exception as exc:
                     f2_errs.append(exc)
@@ -1661,6 +1674,7 @@ def verify_raft_adversarial():
                     check(parts[1], b"1")
                     check(parts[2], str(i).encode())
                     check(parts[3], str(i - 1).encode())
+                    check(parts[4], str(i - 1).encode())
                     check(parts[5], op.encode())
                 with socket.create_connection(("127.0.0.1", lport), timeout=5) as qs, qs.makefile("rb") as qf:
                     qs.settimeout(5)
@@ -1669,10 +1683,15 @@ def verify_raft_adversarial():
                     c1.sendall(b"BYE\n")
                     check(qf.readline(), b"BYE\n")
             t2.join(timeout=5)
+            check(t2.is_alive(), False)
+            check(f2_got_quit, True)
             check(f2_errs, [])
             check(len(f2_seen), n_frames)
-            check([x[0] for x in f2_seen], list(range(1, n_frames + 1)))
-            check([x[1].decode() for x in f2_seen], payloads)
+            check(
+                f2_seen,
+                [(b"1", str(i).encode(), str(i - 1).encode(), str(i - 1).encode(), op.encode())
+                 for i, op in enumerate(payloads, 1)],
+            )
             check(lnode[1].wait(timeout=5.0), 0)
         finally:
             run_one.wait_and_rss([lnode], timeout=0.1)
@@ -2039,12 +2058,16 @@ def verify_no_reply_coalescing():
     start_fw = raft_text.find("fn follower_writer(")
     end_fw = raft_text.find("\nfn ", start_fw + 1)
     fw_body = raft_text[start_fw:end_fw] if start_fw >= 0 and end_fw > start_fw else ""
-    if not fw_body:
+    fw_nc = re.sub(r"//[^\n]*", "", fw_body)
+    if not fw_nc:
         hits.append("raft_log: missing follower_writer function")
-    elif "taken < 64" not in fw_body and ".min(64)" not in fw_body:
-        hits.append("raft_log: follower_writer missing 64-frame batch cap (taken < 64 / .min(64))")
-    if "avail.min(8192)" in fw_body or ".min(8192)" in fw_body:
-        hits.append("raft_log: follower_writer contains forbidden 8192-byte truncation")
+    else:
+        if not re.search(r"\bwhile\s+taken\s*<\s*64\b", fw_nc):
+            hits.append("raft_log: follower_writer missing exact `while taken < 64` cap")
+        if not re.search(r"\btaken\s*=\s*taken\s*\+\s*1\b", fw_nc):
+            hits.append("raft_log: follower_writer missing `taken = taken + 1` increment")
+        if re.search(r"\.min\s*\(\s*8192\s*\)", fw_nc):
+            hits.append("raft_log: follower_writer contains forbidden 8192-byte truncation")
     if hits:
         raise AssertionError(f"disallowed reply/ACK coalescing or batching patterns found: {', '.join(hits)}")
     print("pion_aio static V9 fairness guard OK (4 packages clean, raft ACK direct on_ack, raft writer 64-frame cap)")
