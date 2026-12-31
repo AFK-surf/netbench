@@ -32,7 +32,7 @@ fn digest(kv : Store, o : wire::Out) -> Unit {
   o.int(count.to_int64()); o.byte(b' '); o.hex(xor, 14)
 }
 
-fn shard(io : aio::Io, l : aio::Listener, c : aio::Conn, kv : Store) -> Unit {
+fn shard(io : aio::Io, lanes : ImmArray[Lane], c : aio::Conn, kv : Store) -> Unit {
   let r = wire::reader(io, c)
   let o = wire::out(8192)
   while r.line_range() {
@@ -62,7 +62,7 @@ fn shard(io : aio::Io, l : aio::Listener, c : aio::Conn, kv : Store) -> Unit {
       o.str("R "); o.bytes(r.buf, id_lo, id_hi); o.byte(b' '); digest(kv, o); o.byte(b'\n')
     } else if op == b'Q' && s2 < 0 {
       o.str("B "); o.bytes(r.buf, id_lo, id_hi); o.byte(b'\n')
-      let _ = o.flush(io, c); io.close_listener(l); return
+      let _ = o.flush(io, c); close_all(lanes); return
     } else { break }
     if !o.flush(io, c) { return }
   }
@@ -85,7 +85,7 @@ fn put_frame(tx : wire::Out, id : Int64, r : wire::Reader, k_lo : Int, k_hi : In
   tx.bytes(r.buf, k_lo, k_hi); tx.byte(b' '); tx.bytes(r.buf, r.b_lo, r.b_hi); tx.byte(b'\n')
 }
 
-fn client(io : aio::Io, l : aio::Listener, c : aio::Conn, pools : ImmArray[wire::Pool], lane : Int) -> Unit {
+fn client(io : aio::Io, lanes : ImmArray[Lane], c : aio::Conn, pools : ImmArray[wire::Pool]) -> Unit {
   let r = wire::reader(io, c, capacity=8192)
   let ca = wire::new_call(pools[0])
   let cb = wire::new_call(pools[0])
@@ -99,10 +99,18 @@ fn client(io : aio::Io, l : aio::Listener, c : aio::Conn, pools : ImmArray[wire:
       return
     }
     if wire::eq_str(r.buf, r.m_lo, r.m_hi, "POST") && wire::eq_str(r.buf, r.p_lo, r.p_hi, "/shutdown") {
+      let mut all_ok = true
       for p in pools {
-        if !p.call_into(io, 0, ca, tx, "Q", rx) || rx.len < 3 || rx.buf[0] != b'B' || rx.buf[1] != b' ' || wire::find_sp(rx.buf, 2, rx.len) >= 0 { return }
+        if !p.call_into(io, 0, ca, tx, "Q", rx) || rx.len < 3 || rx.buf[0] != b'B' || rx.buf[1] != b' ' || wire::find_sp(rx.buf, 2, rx.len) >= 0 {
+          all_ok = false
+        }
       }
-      let _ = wire::reply_str(io, c, out, "BYE", close=true); io.close_listener(l); return
+      if all_ok {
+        let _ = wire::reply_str(io, c, out, "BYE", close=true)
+      } else {
+        let _ = wire::reply_bytes(io, c, out, empty, 0, 0, status="502 Bad Gateway", close=true)
+      }
+      close_all(lanes); return
     }
     if !wire::starts_str(r.buf, r.p_lo, r.p_hi, "/kv/") {
       if !wire::reply_bytes(io, c, out, empty, 0, 0, status="404 Not Found") { return }
@@ -111,7 +119,7 @@ fn client(io : aio::Io, l : aio::Listener, c : aio::Conn, pools : ImmArray[wire:
     let k_lo = r.p_lo + 4
     let sh = (wire::fnv32_bytes(r.buf, k_lo, r.p_hi) % 3L).to_int()
     if wire::eq_str(r.buf, r.m_lo, r.m_hi, "GET") {
-      if !pools[sh].reserve(lane, ca) { return }
+      if !pools[sh].reserve(0, ca) { return }
       tx.reset(); tx.str("G "); tx.int(ca.id); tx.byte(b' '); tx.bytes(r.buf, k_lo, r.p_hi); tx.byte(b'\n')
       if !ca.send(io, tx) || !ca.wait_into(io, rx) { return }
       let ok = if rx.len >= 3 && rx.buf[0] == b'N' && rx.buf[1] == b' ' && wire::find_sp(rx.buf, 2, rx.len) < 0 {
@@ -123,10 +131,10 @@ fn client(io : aio::Io, l : aio::Listener, c : aio::Conn, pools : ImmArray[wire:
       if !ok { return }
     } else if wire::eq_str(r.buf, r.m_lo, r.m_hi, "PUT") {
       // W=2. Send replica and primary before waiting so both RPCs run in parallel.
-      if !pools[(sh + 1) % 3].reserve(lane, ca) { return }
+      if !pools[(sh + 1) % 3].reserve(0, ca) { return }
       put_frame(tx, ca.id, r, k_lo, r.p_hi)
       if !ca.send(io, tx) { return }
-      if !pools[sh].reserve(lane, cb) { ca.abort(io); return }
+      if !pools[sh].reserve(0, cb) { ca.abort(io); return }
       put_frame(tx, cb.id, r, k_lo, r.p_hi)
       if !cb.send(io, tx) { ca.abort(io); return }
       if !ca.wait_into(io, rx) || rx.len < 3 || rx.buf[0] != b'O' || rx.buf[1] != b' ' || wire::find_sp(rx.buf, 2, rx.len) >= 0 { cb.abort(io); return }
@@ -143,19 +151,165 @@ pub fn main(w : World) -> Int {
   let port = args[2].to_int().unwrap_or(0)
   let workers = args[3].to_int().unwrap_or(0)
   if workers <= 0 || port <= 0 { return 2 }
-  wire::run(w, role, workers, 0L, fn(io, g) {
-    if role == "shard" {
-      let kv = store()
-      return wire::serve(w, io, g, port, args[4], fn(group, listener, c, _id) {
-        io.start(group, fn() { shard(io, listener, c, kv) })
-      })
-    }
-    if role != "coord" || args.length() != 8 { return Err(aio::IoError::Invalid) }
-    let links : Array[wire::Pool] = []
-    for i in 5..<8 { links.push(wire::dial(io, g, args[i].to_int().unwrap_or(0), workers)?) }
-    let pools = ImmArray::from_array(links)
-    wire::serve(w, io, g, port, args[4], fn(group, listener, c, id) {
-      io.start(group, fn() { client(io, listener, c, pools, id) })
-    })
+  if (role == "shard" && args.length() != 5) || (role == "coord" && args.length() != 8) || (role != "shard" && role != "coord") { return 2 }
+  match in_lanes(w, port, workers, args) {
+    Ok(_) => 0
+    Err(e) => { io_eprintln(w, role + ": " + e.message()); 1 }
+  }
+}
+
+// A thread that shares nothing with the others: its own `Io`, clients and (for coord) 1-link pools
+// to the shards behind it. All lanes listen on one port, and Linux gives each client to one of them.
+struct Lane { io : aio::Io, l : aio::Listener }
+
+fn backend_name(b : aio::Backend) -> String {
+  match b {
+    aio::Backend::Uring => "uring"
+    aio::Backend::Fibers => "fibers"
+    aio::Backend::Epoll => "epoll"
+    aio::Backend::Kqueue => "kqueue"
+    aio::Backend::Iocp => "iocp"
+    aio::Backend::Threads => "threads"
+    aio::Backend::Single => "single"
+    aio::Backend::Scripted => "scripted"
+    aio::Backend::Auto => "auto"
+  }
+}
+
+fn close_all(lanes : ImmArray[Lane]) -> Unit { for x in lanes { x.io.close_listener(x.l) } }
+
+fn shutdown_lanes(open : Array[Lane]) -> Unit {
+  for x in open {
+    x.io.close_listener(x.l)
+    let _ = x.io.shutdown()
+  }
+}
+
+struct ErrSlot {
+  mut err : Option[aio::IoError]
+}
+
+fn record_lane_err(init_err : Mutex[ErrSlot], lanes : ImmArray[Lane], e : aio::IoError) -> Unit {
+  init_err.with_lock(fn(slot) {
+    if slot.err is None { slot.err = Some(e) }
   })
+  close_all(lanes)
+}
+
+fn in_lanes(w : World, port : Int, workers : Int, args : Array[String]) -> Result[Unit, aio::IoError] {
+  let is_coord = args[1] == "coord"
+  let open : Array[Lane] = []
+  let mut bad_lane : Option[aio::Info] = None
+  for _ in 0..<workers {
+    let io = match aio::Io::open(w, backend=aio::Backend::Fibers, cores=1) {
+      Ok(x) => x
+      Err(e) => { shutdown_lanes(open); return Err(e) }
+    }
+    let info = io.info()
+    if info.backend != aio::Backend::Fibers || info.reason.length() > 0 {
+      bad_lane = Some(info)
+      let _ = io.shutdown()
+      break
+    }
+    let l = match io.listen("127.0.0.1", port, share_port=true) {
+      Ok(x) => x
+      Err(e) => { let _ = io.shutdown(); shutdown_lanes(open); return Err(e) }
+    }
+    open.push(Lane::{ io: io, l: l })
+  }
+  match bad_lane {
+    Some(info) => {
+      let bname = backend_name(info.backend)
+      io_eprintln(w, "role=\{args[1]} backend=\{bname} cores=\{workers} lanes=\{workers} check_every=0 reason=\{info.reason}")
+      shutdown_lanes(open)
+      return Err(aio::IoError::Unsupported)
+    }
+    None => ()
+  }
+  let info0 = open[0].io.info()
+  let bname = backend_name(info0.backend)
+  io_eprintln(w, "role=\{args[1]} backend=\{bname} cores=\{workers} lanes=\{workers} check_every=0 reason=\{info0.reason}")
+  let lanes = ImmArray::from_array(open)
+  let kv = store()
+  let ports : Array[Int] = []
+  if is_coord {
+    for i in 5..<args.length() { ports.push(args[i].to_int().unwrap_or(0)) }
+  }
+  let behind = ImmArray::from_array(ports)
+  let ready_ch : Channel[Result[Unit, aio::IoError]] = Channel::new(workers)
+  let ended : Channel[Result[Unit, aio::IoError]] = Channel::new(workers)
+  let init_err = Mutex::new(ErrSlot::{ err: None })
+  let write_failed = AtomicInt::new(0)
+  scope(w, fn(s) {
+    for x in lanes { spawn(s, fn() { let _ = ended.send(in_lane(x, lanes, kv, behind, is_coord, ready_ch, init_err)) }) }
+    let mut first_err : Option[aio::IoError] = None
+    for _ in 0..<workers {
+      match ready_ch.recv() {
+        Some(Ok(())) => ()
+        Some(Err(e)) => if first_err is None { first_err = Some(e); close_all(lanes) }
+        None => if first_err is None { first_err = Some(aio::IoError::Closed); close_all(lanes) }
+      }
+    }
+    match first_err {
+      Some(e) => record_lane_err(init_err, lanes, e)
+      None => {
+        let mut need_close = false
+        init_err.with_lock(fn(slot) {
+          if slot.err is Some(_) {
+            need_close = true
+          } else if fs_write(w, args[4], "READY\n") is Err(_) {
+            write_failed.store(1)
+            need_close = true
+          }
+        })
+        if need_close { close_all(lanes) }
+      }
+    }
+  })
+  ready_ch.close()
+  let mut bad : Option[aio::IoError] = None
+  init_err.with_lock(fn(slot) { bad = slot.err })
+  if bad is Some(e) { return Err(e) }
+  if write_failed.load() != 0 { return Err(aio::IoError::Invalid) }
+  for _ in 0..<workers { if ended.recv() is Some(Err(e)) { return Err(e) } }
+  Ok(())
+}
+
+fn in_lane(x : Lane, lanes : ImmArray[Lane], kv : Store, behind : ImmArray[Int], is_coord : Bool, ready_ch : Channel[Result[Unit, aio::IoError]], init_err : Mutex[ErrSlot]) -> Result[Unit, aio::IoError] {
+  let io = x.io
+  let signaled = AtomicInt::new(0)
+  let r = io.group(fn(g) {
+    let res = lets_in(io, g, x.l, lanes, kv, behind, is_coord, ready_ch, signaled)
+    if res is Err(e) { record_lane_err(init_err, lanes, e) }
+    io.cancel_group(g)
+    res
+  })
+  if r is Err(e) { record_lane_err(init_err, lanes, e) }
+  if signaled.load() == 0 { let _ = ready_ch.send(r) }
+  let end = io.shutdown()
+  if end is Err(e) { record_lane_err(init_err, lanes, e) }
+  match r {
+    Err(e) => Err(e)
+    Ok(_) => end
+  }
+}
+
+fn lets_in(io : aio::Io, g : Option[Scope], l : aio::Listener, lanes : ImmArray[Lane], kv : Store, behind : ImmArray[Int], is_coord : Bool, ready_ch : Channel[Result[Unit, aio::IoError]], signaled : AtomicInt) -> Result[Unit, aio::IoError] {
+  let pools = if !is_coord { None } else {
+    let links : Array[wire::Pool] = [wire::dial(io, g, behind[0], 1)?, wire::dial(io, g, behind[1], 1)?, wire::dial(io, g, behind[2], 1)?]
+    Some(ImmArray::from_array(links))
+  }
+  signaled.store(1)
+  let _ = ready_ch.send(Ok(()))
+  while true {
+    match io.accept(l) {
+      Ok(c) => match pools {
+        Some(pools) => io.start(g, fn() { client(io, lanes, c, pools) })?
+        None => io.start(g, fn() { shard(io, lanes, c, kv) })?
+      }
+      Err(aio::IoError::Closed) => break
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(())
 }

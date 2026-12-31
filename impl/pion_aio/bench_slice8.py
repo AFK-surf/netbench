@@ -573,7 +573,7 @@ def _check_decimal_rate(count: int, elapsed_s: float | int, rate: float | int) -
     return lo_t * lo_v <= Decimal(count) <= hi_t * hi_v
 
 
-def summarize_and_validate(jsonl_path: Path) -> None:
+def summarize_and_validate(jsonl_path: Path, max_cpu_before: float = 15.0) -> None:
     rows = [json.loads(l) for l in jsonl_path.read_text(encoding="utf-8").splitlines() if l.strip()]
     if not rows:
         raise ValueError(f"{jsonl_path}: empty JSONL")
@@ -623,8 +623,8 @@ def summarize_and_validate(jsonl_path: Path) -> None:
             raise ValueError(f"row {i} ({key}): errors={r.get('errors')!r}")
         cb = r.get("cpu_before_pct")
         ca = r.get("cpu_after_pct")
-        if not isinstance(cb, (int, float)) or isinstance(cb, bool) or not math.isfinite(cb) or not (0.0 <= float(cb) < 30.0):
-            raise ValueError(f"row {i} ({key}): cpu_before_pct={cb!r} out of [0, 30)")
+        if not isinstance(cb, (int, float)) or isinstance(cb, bool) or not math.isfinite(cb) or not (0.0 <= float(cb) < max_cpu_before):
+            raise ValueError(f"row {i} ({key}): cpu_before_pct={cb!r} out of [0, {max_cpu_before})")
         if not isinstance(ca, (int, float)) or isinstance(ca, bool) or not math.isfinite(ca) or not (0.0 <= float(ca) <= 100.0):
             raise ValueError(f"row {i} ({key}): cpu_after_pct={ca!r} out of [0, 100]")
         if "cpu_during_pct" in r:
@@ -814,17 +814,24 @@ def summarize_and_validate(jsonl_path: Path) -> None:
                     raise ValueError(f"row {i} ({key}): bad aio node {nname}: {nd}")
                 fds = nd["io_uring_fds"]
                 node_min_rings = fds if node_min_rings is None else min(node_min_rings, fds)
-                if var == "pion_aio_new" and aio_rev == "2c446ac5fa198d68ade2ddc1208d700e8de49dc1":
+                if var == "pion_aio_new" and aio_rev in ("2c446ac5fa198d68ade2ddc1208d700e8de49dc1", "b344d3751f278a3714c8cdda4a95ba3de398b272"):
                     flds = run_one._aio_banner_fields(nd["io_info"])
                     if sc == "raft_log" and nname.startswith("follower") and (flds["cores"] != "1" or fds != 1):
-                        raise ValueError(f"row {i} ({key}): Wave 2 follower {nname} must run cores=1 with 1 io_uring fd")
+                        raise ValueError(f"row {i} ({key}): follower {nname} must run cores=1 with 1 io_uring fd")
+                    if aio_rev == "b344d3751f278a3714c8cdda4a95ba3de398b272":
+                        if sc == "kv_cluster":
+                            if flds.get("lanes") != str(wpn) or flds.get("cores") != str(wpn) or fds != wpn:
+                                raise ValueError(f"row {i} ({key}): Wave 3 kv_cluster {nname} must run lanes={wpn} cores={wpn} with {wpn} io_uring fds")
+                        if sc == "raft_log" and nname == "leader":
+                            if "lanes" in flds or flds.get("cores") != str(min(wpn, 3)):
+                                raise ValueError(f"row {i} ({key}): Wave 3 raft_log leader must run cores={min(wpn, 3)} without lanes=")
                     if sc in ("gateway_mesh", "gateway_mesh_hol"):
                         if nname in ("auth", "gateway"):
                             if flds.get("lanes") != str(wpn) or flds.get("cores") != str(wpn) or fds != wpn:
-                                raise ValueError(f"row {i} ({key}): Wave 2 {nname} must run lanes={wpn} with {wpn} io_uring fds")
+                                raise ValueError(f"row {i} ({key}): {nname} must run lanes={wpn} with {wpn} io_uring fds")
                         elif nname.startswith("backend"):
                             if flds.get("mode") != "pool" or flds.get("io_cores") != "1" or flds.get("compute_workers") != str(wpn) or fds != 1:
-                                raise ValueError(f"row {i} ({key}): Wave 2 {nname} must run mode=pool with 1 io_uring fd")
+                                raise ValueError(f"row {i} ({key}): {nname} must run mode=pool with 1 io_uring fd")
                 total_aio_nodes += 1
             if type(r.get("io_uring_fds")) is not int or r.get("io_uring_fds") != node_min_rings:
                 raise ValueError(f"row {i} ({key}): row io_uring_fds={r.get('io_uring_fds')!r} != node min {node_min_rings}")
@@ -995,7 +1002,7 @@ def summarize_and_validate(jsonl_path: Path) -> None:
     print(f"PIONC={next(iter(pionc_versions))}")
     print(f"GO={next(iter(go_versions))}")
     print(f"AIO_REVS={{base={sorted(aio_revs_by_var['pion_aio_base'])}, new={sorted(aio_revs_by_var['pion_aio_new'])}}}")
-    print(f"AIO_NODES_VERIFIED={total_aio_nodes} (all io_uring_fds >= 1) | errors=0 | cpu_before_max={max(cb):.2f}% (<30%)")
+    print(f"AIO_NODES_VERIFIED={total_aio_nodes} (all io_uring_fds >= 1) | errors=0 | cpu_before_max={max(cb):.2f}% (<{max_cpu_before:.1f}%)")
     print(f"CPU_BEFORE={min(cb):.2f}%..{max(cb):.2f}% (med {median(cb):.2f}%) | CPU_AFTER={min(ca):.2f}%..{max(ca):.2f}% (med {median(ca):.2f}%)")
     print("\n=== FULL 10/10 BALANCED 8-ROUND TABLE (ratio-of-medians / paired-ratio-median / W/8) ===")
     print("| Scenario / regime | Variant | Throughput med `[min..max]` | `new` vs ref med-ratio / paired-med (`W/8`) | P50 / P99 (ms) | CPU s (`u/s`) | RSS MiB | vcsw / ivcsw | Stripped KB |")
@@ -1042,6 +1049,8 @@ def summarize_and_validate(jsonl_path: Path) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--summarize", type=Path, help="Validate and summarize a JSONL artifact")
+    ap.add_argument("--validate", type=Path, help="Alias for --summarize")
+    ap.add_argument("--max-cpu-before", type=float, default=15.0, help="Strict upper bound for cpu_before_pct during validation (default: 15.0)")
     sub = ap.add_subparsers(dest="cmd")
 
     pa = sub.add_parser("run-ablation", help="Run 16-run pubsub_mesh dual vs single ablation")
@@ -1053,7 +1062,7 @@ def main() -> None:
     pa.add_argument("--aio-rev", required=True)
     pa.add_argument("--pionc-version", required=True)
     pa.add_argument("--workers", type=int, default=4)
-    pa.add_argument("--max-busy", type=float, default=30.0)
+    pa.add_argument("--max-busy", type=float, default=10.0)
     pa.add_argument("--gate-window", type=float, default=1.0)
     pa.add_argument("--after-window", type=float, default=0.2)
     pa.add_argument("--poll-sleep", type=float, default=1.0)
@@ -1064,7 +1073,7 @@ def main() -> None:
     pb.add_argument("--out", type=Path, required=True)
     pb.add_argument("--manifest", type=Path, required=True)
     pb.add_argument("--workers", type=int, default=4)
-    pb.add_argument("--max-busy", type=float, default=30.0)
+    pb.add_argument("--max-busy", type=float, default=10.0)
     pb.add_argument("--gate-window", type=float, default=1.0)
     pb.add_argument("--after-window", type=float, default=0.2)
     pb.add_argument("--poll-sleep", type=float, default=1.0)
@@ -1072,8 +1081,9 @@ def main() -> None:
     pb.add_argument("--overwrite", action="store_true", help="Replace existing --out file instead of validating/resuming")
 
     args = ap.parse_args()
-    if args.summarize is not None:
-        summarize_and_validate(args.summarize)
+    target_sum = args.summarize if args.summarize is not None else args.validate
+    if target_sum is not None:
+        summarize_and_validate(target_sum, max_cpu_before=args.max_cpu_before)
         return
     if args.cmd == "run-ablation":
         plan = make_ablation_plan(
@@ -1084,7 +1094,7 @@ def main() -> None:
         execute_plan(plan, args.out, args.workers, args.max_busy,
                      args.gate_window, args.after_window, args.poll_sleep, args.max_wait,
                      overwrite=args.overwrite)
-        summarize_and_validate(args.out)
+        summarize_and_validate(args.out, max_cpu_before=args.max_busy)
         return
     if args.cmd == "run-balanced":
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
@@ -1092,7 +1102,7 @@ def main() -> None:
         execute_plan(plan, args.out, args.workers, args.max_busy,
                      args.gate_window, args.after_window, args.poll_sleep, args.max_wait,
                      overwrite=args.overwrite)
-        summarize_and_validate(args.out)
+        summarize_and_validate(args.out, max_cpu_before=args.max_busy)
         return
     ap.error("provide --summarize <jsonl> or a subcommand (run-ablation | run-balanced)")
 
