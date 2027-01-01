@@ -1,0 +1,227 @@
+{
+  "pionc_version": "pionc 0.4.2 (amd64_sysv, abi pionc-v0.54, self-hosted) git_rev=052cf6d59dfa2d7e75afd29a7776168c477fe9b7 compiler_id=v1:7fb4c433f6ce3c077ebd50c8121ab7f2386ca68acb1b0ce77e6cfdd3913998cc:df1d1edb8360bff9f8d5d16de21612ecd592ecb061ce1dbc31e66c4e334d00bb qbe_src_id=deba96224e0f0ba0a12b4eda81f8d17a0973772969f15a5c87644d7f8d5bb4bd",
+  "netbench_rev": "c869c11317625fc18a2fbc43737efa8132ede31e",
+  "aio_base_rev": "b344d3751f278a3714c8cdda4a95ba3de398b272",
+  "aio_1023_rev": "869ae6bf",
+  "aio_1025_rev": "869ae6bf+cherry-pick(7ee631ae)",
+  "raft": {
+    "raft_base": {
+      "binary": "w6_bins/raft/raft_base/raft_log",
+      "stripped": "w6_bins/raft/raft_base/raft_log.stripped",
+      "bytes": 287072,
+      "stripped_bytes": 250936,
+      "sha256": "238b72fd1fa12bff2dceffa5c50bdb7a7b23121dde385175d0b271efa3053a6d",
+      "stripped_sha256": "7173e4740f278af8ef7cf3fe9567f649759ed3ca13292a2503a9d6fd325f6626",
+      "build_ms": 12472.5
+    },
+    "raft_c2": {
+      "binary": "w6_bins/raft/raft_c2/raft_log",
+      "stripped": "w6_bins/raft/raft_c2/raft_log.stripped",
+      "bytes": 287072,
+      "stripped_bytes": 250936,
+      "sha256": "135a69b60554a9e598164b72b86aa748131c229df3c75b148d8e918f2d530639",
+      "stripped_sha256": "b69eb4ff5ea6837eb8588d5a28c974e53c142ba5f0031989536b12a5ba83cf26",
+      "build_ms": 281.8
+    },
+    "raft_c4": {
+      "binary": "w6_bins/raft/raft_c4/raft_log",
+      "stripped": "w6_bins/raft/raft_c4/raft_log.stripped",
+      "bytes": 287072,
+      "stripped_bytes": 250936,
+      "sha256": "abb262aff1b87ad014c8eafaa0b229ddd624dd708a067f842ffb01892ca78fcf",
+      "stripped_sha256": "f2296e3264f3c35663e962fd6915aa920ef7a223dba9c9d657f4887953f9acb0",
+      "build_ms": 376.1
+    },
+    "raft_c6_diag": {
+      "binary": "w6_bins/raft/raft_c6_diag/raft_log",
+      "stripped": "w6_bins/raft/raft_c6_diag/raft_log.stripped",
+      "bytes": 287072,
+      "stripped_bytes": 250936,
+      "sha256": "94362757bbd56723883da159d9383fc1beb6977c0e9dfd14515da110451fc7e7",
+      "stripped_sha256": "e2fd8eac0abbd3d5bd48cde5e8a094b81a995a5fa54739a0caa72488853b0cf2",
+      "build_ms": 316.2
+    },
+    "raft_c4_ack": {
+      "binary": "w6_bins/raft/raft_c4_ack/raft_log",
+      "stripped": "w6_bins/raft/raft_c4_ack/raft_log.stripped",
+      "bytes": 287144,
+      "stripped_bytes": 250936,
+      "sha256": "30549767fda2dd7f058fa69bb597fb08cc2de84674276a528b0fee3857380b03",
+      "stripped_sha256": "260da741a286c8f28a6bc29f66d787cc9c07dd2408fd3236714aa4afaf28e921",
+      "build_ms": 276.5
+    },
+    "raft_c4_1023": {
+      "binary": "w6_bins/raft/raft_c4_1023/raft_log",
+      "stripped": "w6_bins/raft/raft_c4_1023/raft_log.stripped",
+      "bytes": 286952,
+      "stripped_bytes": 250816,
+      "sha256": "b69aa6ad791d360f7c51b740d19184fdf4703cb9eb4a0a3bc53bf52d6585af05",
+      "stripped_sha256": "971e8b10806e48e2e0de489cc22ab6f251f0271922c3e93470d7c495df091310",
+      "build_ms": 17069.5
+    },
+    "raft_c4_ack_1023": {
+      "binary": "w6_bins/raft/raft_c4_ack_1023/raft_log",
+      "stripped": "w6_bins/raft/raft_c4_ack_1023/raft_log.stripped",
+      "bytes": 287024,
+      "stripped_bytes": 250816,
+      "sha256": "22b5ec02866cfedb50ed5ca4df3e94e985f9ad9c0e5339154e8afc1ddad2afb8",
+      "stripped_sha256": "bfdb21b0a79841b22ee477f80bf21fbe650e8a2e4c5dba51935bbdf73b3926b3",
+      "build_ms": 270.6
+    },
+    "raft_c4_1025": {
+      "binary": "w6_bins/raft/raft_c4_1025/raft_log",
+      "stripped": "w6_bins/raft/raft_c4_1025/raft_log.stripped",
+      "bytes": 286952,
+      "stripped_bytes": 250816,
+      "sha256": "4e77c028e27579234ab14bb9b985041e82d592c8f085078d012fe8b6e2dd37ca",
+      "stripped_sha256": "502d6f3d12d47fefdcb1ff7c8a225af23399f35e24dc306ef9565b77b94efc1f",
+      "build_ms": 5760.4
+    },
+    "raft_c1": {
+      "binary": "w6_bins/raft/raft_c1/raft_log",
+      "stripped": "w6_bins/raft/raft_c1/raft_log.stripped",
+      "bytes": 287072,
+      "stripped_bytes": 250936,
+      "sha256": "2d4c2cb90b8330223f35523ed803d122d4fc6133f3989ca83592d590770a5d61",
+      "stripped_sha256": "d1b40e79a30ca5f81b951041d8892280f59fae2e9feeb2f80a59166378365de2",
+      "build_ms": 260.8
+    },
+    "raft_c1_ack": {
+      "binary": "w6_bins/raft/raft_c1_ack/raft_log",
+      "stripped": "w6_bins/raft/raft_c1_ack/raft_log.stripped",
+      "bytes": 287144,
+      "stripped_bytes": 250936,
+      "sha256": "d25fe551914ae0013a4cc8d4bd74a6215fd465d7898a2babb836ac82709d1f6a",
+      "stripped_sha256": "b0b854886ff76fc26be8593b354f5bd4e07e8f1bb8ee643b199c2eab9ba28ecd",
+      "build_ms": 87.4
+    },
+    "raft_c1_1023": {
+      "binary": "w6_bins/raft/raft_c1_1023/raft_log",
+      "stripped": "w6_bins/raft/raft_c1_1023/raft_log.stripped",
+      "bytes": 286952,
+      "stripped_bytes": 250816,
+      "sha256": "cc6ba787cb863904c359defbf7d76a12b18bd5e64be15ca60a30e7c7ca7d8e18",
+      "stripped_sha256": "bfc6a41801a1dacebf6d1fc47d27281c644fec9647253b35d4f26fbfba9f2c6f",
+      "build_ms": 202.3
+    },
+    "raft_c1_ack_1023": {
+      "binary": "w6_bins/raft/raft_c1_ack_1023/raft_log",
+      "stripped": "w6_bins/raft/raft_c1_ack_1023/raft_log.stripped",
+      "bytes": 287024,
+      "stripped_bytes": 250816,
+      "sha256": "491e4f4da1a649eb694e6715d4583c2a70a7553c50d07485020d8a2cb728183a",
+      "stripped_sha256": "b6447ad6c42425cc7887cce856309cceaa4a7633770e7537156098cca31fe006",
+      "build_ms": 313.7
+    },
+    "raft_c2_ack": {
+      "binary": "w6_bins/raft/raft_c2_ack/raft_log",
+      "stripped": "w6_bins/raft/raft_c2_ack/raft_log.stripped",
+      "bytes": 287144,
+      "stripped_bytes": 250936,
+      "sha256": "566a8edf62a8f12453d3a7dee70b823a78e2531c9847933c90b7f6c54d8666b0",
+      "stripped_sha256": "e0e1e18937ce30a1ddbb388f8633c23583dec20e9c2a823d6255d5c03d2cbd84",
+      "build_ms": 88.1
+    },
+    "raft_c2_1023": {
+      "binary": "w6_bins/raft/raft_c2_1023/raft_log",
+      "stripped": "w6_bins/raft/raft_c2_1023/raft_log.stripped",
+      "bytes": 286952,
+      "stripped_bytes": 250816,
+      "sha256": "49dfdf149bf810035dbc3481a82e088a850fcd4c9610f016b8dbd39117720ad6",
+      "stripped_sha256": "f24cec740ffcc8b3ac8b7ca1f86a10f601464c769e1a12325e8f1f46d4774bde",
+      "build_ms": 112.0
+    },
+    "raft_c2_ack_1023": {
+      "binary": "w6_bins/raft/raft_c2_ack_1023/raft_log",
+      "stripped": "w6_bins/raft/raft_c2_ack_1023/raft_log.stripped",
+      "bytes": 287024,
+      "stripped_bytes": 250816,
+      "sha256": "58a57b73fb7bbb4785904559174297ea79facec36f73cf3310fc34a7dae12979",
+      "stripped_sha256": "999c7c86610615ecf9225df047d0756e84073b0a6e786c8912ef0ed48d558238",
+      "build_ms": 112.7
+    }
+  },
+  "gw": {
+    "gw_base": {
+      "binary": "w6_bins/gw/gw_base/gateway_mesh",
+      "stripped": "w6_bins/gw/gw_base/gateway_mesh.stripped",
+      "bytes": 317808,
+      "stripped_bytes": 275824,
+      "sha256": "d5e1b22af162e8b630daacdbac3098a53b9445c3917edf7220ee6cd97a4350ac",
+      "stripped_sha256": "0c2146abf0e7d8b82f5c54ec00203c15137ef4cfbc8bcf8524c67c3030d81491",
+      "build_ms": 204.7
+    },
+    "gw_client_try": {
+      "binary": "w6_bins/gw/gw_client_try/gateway_mesh",
+      "stripped": "w6_bins/gw/gw_client_try/gateway_mesh.stripped",
+      "bytes": 322176,
+      "stripped_bytes": 279920,
+      "sha256": "9e7fc7ab1038ef70a0dc8dd9d0e1cda9580f56b62176e398a904c99e426fe538",
+      "stripped_sha256": "d81b52f0ea56538171419fb5f182dcb6c6f33346996e5cd7298572d04d5655f4",
+      "build_ms": 178.7
+    },
+    "gw_auth_c1": {
+      "binary": "w6_bins/gw/gw_auth_c1/gateway_mesh",
+      "stripped": "w6_bins/gw/gw_auth_c1/gateway_mesh.stripped",
+      "bytes": 322104,
+      "stripped_bytes": 279920,
+      "sha256": "ea3ee273eb417e37b617fab3dde96e340df580c4bc22c873ba1f8f73434d5576",
+      "stripped_sha256": "bf4113e3d33354fae638ceedaf80c0e00b2c2462235c6b0bf8fa114ed2256e69",
+      "build_ms": 217.4
+    },
+    "gw_auth_c4": {
+      "binary": "w6_bins/gw/gw_auth_c4/gateway_mesh",
+      "stripped": "w6_bins/gw/gw_auth_c4/gateway_mesh.stripped",
+      "bytes": 322104,
+      "stripped_bytes": 279920,
+      "sha256": "fa56fad65b3b7ce1ee1cfd657dd14710198123c1b52a674197f4f25b92af574f",
+      "stripped_sha256": "caa4c80c9cbc9118b26107c7f1cfc6d06d5a5b3dabc690fc1e33fda5eedebf20",
+      "build_ms": 278.9
+    },
+    "gw_1023": {
+      "binary": "w6_bins/gw/gw_1023/gateway_mesh",
+      "stripped": "w6_bins/gw/gw_1023/gateway_mesh.stripped",
+      "bytes": 321784,
+      "stripped_bytes": 279800,
+      "sha256": "cad3e203f9e8dcf64513afa7a63339d46fb1b0a0f97a9f24b96571757a175205",
+      "stripped_sha256": "2154886f2455e3e2f79cc29a299818e525becd4073d8a58660dbc1e173005e66",
+      "build_ms": 387.2
+    },
+    "gw_be_1ch": {
+      "binary": "w6_bins/gw/gw_be_1ch/gateway_mesh",
+      "stripped": "w6_bins/gw/gw_be_1ch/gateway_mesh.stripped",
+      "bytes": 322032,
+      "stripped_bytes": 279920,
+      "sha256": "c4f2a844ac7204bb942aba5ec91ea6c02ab633745ed232d0b97e0c21a2008094",
+      "stripped_sha256": "42c6faea8420c9d0ea9f1a0e8c4d736c70b05d5b3510aca996c993db11c2cd30",
+      "build_ms": 195.8
+    },
+    "gw_auth_c1_1023": {
+      "binary": "w6_bins/gw/gw_auth_c1_1023/gateway_mesh",
+      "stripped": "w6_bins/gw/gw_auth_c1_1023/gateway_mesh.stripped",
+      "bytes": 321984,
+      "stripped_bytes": 279800,
+      "sha256": "5673576e09e6926681879722e5bbb20b451b4fba39a073a1596b51ac10b68fd9",
+      "stripped_sha256": "50bc3976e041ccd7f546c6281a5ebb445d2ec9ba6b28e0e6fbb72d0b174c5b16",
+      "build_ms": 153.0
+    },
+    "gw_auth_c2": {
+      "binary": "w6_bins/gw/gw_auth_c2/gateway_mesh",
+      "stripped": "w6_bins/gw/gw_auth_c2/gateway_mesh.stripped",
+      "bytes": 322104,
+      "stripped_bytes": 279920,
+      "sha256": "ecc379971a3b77793565f0424d5d018d9e571e87f172b436599a308ebd6c3acd",
+      "stripped_sha256": "1580ec2c69e10a0836e268d78dff7696f1dcd175fa8e5a0eb38f499e3f95e82d",
+      "build_ms": 4325.3
+    },
+    "gw_auth_c2_1023": {
+      "binary": "w6_bins/gw/gw_auth_c2_1023/gateway_mesh",
+      "stripped": "w6_bins/gw/gw_auth_c2_1023/gateway_mesh.stripped",
+      "bytes": 321984,
+      "stripped_bytes": 279800,
+      "sha256": "a94b07f6cda45852aab2464117b1668fcfd28021fa39855946f4254f49772fe8",
+      "stripped_sha256": "3c87474fe013f05911ab8754152eaadda7d3e9b928b49bb45e70a8d4ff469637",
+      "build_ms": 344.9
+    }
+  }
+}

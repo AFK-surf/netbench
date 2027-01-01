@@ -1,6 +1,93 @@
+# Wave 6 + Wave 7 (`aio v0.15.8` `c9de3003` closure + P2-1/P2-2/P2-3/P2-4 — PR #15)
+
+**2027-01-01 · `pion-native` `c9de300387720a6e0b1141eb1e194ee1b63b5830` (`aio v0.15.8`, includes merged `AFK-surf/pion-native#1023`; `runtime_code_changed: false` vs `869ae6bf`) · `pionc 0.4.2` (`052cf6d59dfa2d7e75afd29a7776168c477fe9b7`, `compiler_id=v1:7fb4c433f6ce3c077ebd50c8121ab7f2386ca68acb1b0ce77e6cfdd3913998cc:df1d1edb8360bff9f8d5d16de21612ecd592ecb061ce1dbc31e66c4e334d00bb`, `qbe_src_id=deba96224e0f0ba0a12b4eda81f8d17a0973772969f15a5c87644d7f8d5bb4bd`) · Linux 6.12 x86_64.**
+
+> **PR #15 closure verdict (preset gates evaluated on Wave 7 1,460-row quiet matrix, `cpu_before < 10.0%` across all 1,460 rows, `errors=0`, `bad_fds=0`, 20,000-iter bootstrap 95% CI, seed `20261231`):**
+> * **`Q1` (`aio v0.15.8` `c9de3003` vs `base` `b344d375`) — PASS (10/10 cells after preset doubling of the 2 initially hitting cells).** Bumped in `impl/pion_aio/{wire,kv_cluster,pubsub_mesh,raft_log,gateway_mesh}/{pion.toml,pion.lock}` and whitelisted in `impl/pion_aio/bench_slice8.py`.
+> * **`Q2` (`gw_auth_c4`) — FAIL (excluded).** `n=60` vs `pion`: `-2.88% [-8.56%, +2.00%]` (`25/60`); merged `n=120` vs `pion`: `-4.21% [-7.38%, -1.23%]` (`44/120`, entire 95% CI `< 0%`).
+> * **`Q3` (`pubsub_both_try`) — FAIL (excluded).** `normal` vs `base`: `del/s -19.66% [-29.78%, -4.80%]`, `cpu +21.50% [+14.86%, +27.05%]`; `oversub4c` vs `base`: `p50 +24.13%`, `p95 +26.64%`, `p99 +20.36%`, `remote_p99 +21.03%` (all 95% CIs wholly `> 0%`).
+> * **Size & CPU transparency (`v0158` vs `base`):** `kv_cluster`, `pubsub_mesh`, `raft_log` stripped **`+0 B`**; `gateway_mesh` stripped **`+4,096 B`** (`275,824 -> 279,920 B`). `pubsub_mesh/normal` `cpu_s` rose **`+4.37% [+0.76%, +10.22%]`** (`0.856` vs `0.844 s`, informational; throughput CI straddles `0`).
+> * **Note on `raft_log / oversub4c`:** On Linux `6.12`, no known application-layer approach closes the remaining gap vs hand-written `pion` (`-16.29% [-18.16%, -10.15%]`, `5/40` wins). This is **not** claimed as a physical ceiling; the upstream short-timeslice scheduling approach only applies on Linux `7.1+`.
+> * **Load transparency:** In `normal`, `12` rows had `cpu_after >= 25%` (including `b3_pubsub_normal_40` `pair_id=10` `v0158` `100.0%` and `pion` `99.69%`), all retained unaltered. In `oversub4c`, `cpu_after` includes the 4 pinned CPU burners during/near teardown.
+
+## Code changes in PR #15
+
+* **Bump `aio` pin (`v0.15.8`):** `impl/pion_aio/{wire,kv_cluster,pubsub_mesh,raft_log,gateway_mesh}/{pion.toml,pion.lock}` → `c9de300387720a6e0b1141eb1e194ee1b63b5830`; `impl/pion_aio/bench_slice8.py` adds `AIO_REV_C9DE` to `KNOWN_AIO_REV_PAIRS` and per-rev role checks (same topology as `b344d375`).
+* **P2-1 (`impl/pion_aio/kv_cluster/src/main.pion` + `src/shutdown_test.pion`):** Simplified `shutdown_shards_bounded` to match `PUT`'s concurrent `reserve` + `send`-then-`wait_into` pattern under the single 2,000 ms monotonic deadline timer (removes `send_q_shard`/`wg`/fallback fibers so a silent shard 0 cannot block healthy shards 1/2 from receiving `Q` under low `tasks=7`, while keeping immediate `false` on timer `io.start` failure and `force_close` on all non-`Canceled` branches). Added `tasks=7, silent_mask=1` (`200ms` bounded `false`, all 3 shards receive `Q`) test in `shutdown_test.pion`, relaxed `:113` `150L` → `500L` (`ms_sil < 400L || ms_sil >= 1500L`), and asserted all 3 `kv_cluster` test names in `verify.py`.
+* **P2-2 (`impl/pion_aio/verify.py`):** Tightened `verify_no_reply_coalescing` for `follower_writer` to enforce a single `while true { ... }` flush loop ordered `o.reset()` → `drain_frame_batch(` → `if o.len == 0 { break }` → `if !o.flush_try(io, conn)` with no nested `while`/`for` between them (`fw_nc.count("drain_frame_batch(") == 1`, no `.min(8192)` in either place).
+* **P2-3 & P2-4:** This closure section plus sanitized raw archives in [docs/raw/pion_aio_slice8_wave7/](raw/pion_aio_slice8_wave7/) (12 Wave 7 JSONLs / 1,460 rows, `manifest_w7.json`, `bench_w7.py`, `analyze_w7.py`, `verify_pr15.log`, and the 2 daily-host PR #14 `pubsub_mesh` JSONLs) and [docs/raw/pion_aio_slice8_wave6/](raw/pion_aio_slice8_wave6/) (9 Wave 6 JSONLs / 653 rows + `manifest_w6.json`).
+
+## Wave 7 preset 1,460-row matrix (all 10 cells, `v0158` vs `base` and vs `pion`)
+
+**`Q1` (`v0158` vs `base`) doubling details (2 initially hitting cells doubled before verdict):**
+* `gateway_mesh / normal`: init `n=60` (`0..59`) `-5.67% [-10.63%, -0.38%]` (`22/60`) → ext `n=60` (`60..119`) `+5.54% [-3.00%, +7.49%]` (`34/60`) → merged `n=120` **`-1.84% [-4.23%, +3.52%]` (`56/120`)**.
+* `gateway_mesh_hol / normal`: init `n=20` (`0..19`) `-9.37% [-13.83%, -0.28%]` (`5/20`) → ext `n=20` (`20..39`) `+1.09% [-9.32%, +6.10%]` (`10/20`) → merged `n=40` **`-5.85% [-10.73%, +2.72%]` (`15/40`)**.
+
+| Scenario / regime | n | `v0158` med | `v0158` vs `base` paired `[95% CI]` (`W/n`) | `v0158` vs `pion` paired `[95% CI]` (`W/n`) | Key paired deltas (`v0158` vs `base`) | Strip Δ vs `base` |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| `gateway_mesh` `normal` | 120 | 141,110.5 | `-1.84% [-4.23%, +3.52%]` (`56/120`) | `-8.05% [-11.10%, -5.54%]` (`35/120`) | `fp99 +5.81%`, `hp99 +1.07%`, `cpu +0.28%` | `+4,096 B` |
+| `gateway_mesh` `oversub4c` | 20 | 55,593.3 | `+3.02% [-0.85%, +4.88%]` (`12/20`) | `+16.00% [+5.86%, +25.09%]` (`17/20`) | `fp99 -0.39%`, `hp99 -2.69%`, `cpu -0.41%` | `+4,096 B` |
+| `gateway_mesh_hol` `normal` | 40 | 47,040.7 | `-5.85% [-10.73%, +2.72%]` (`15/40`) | `-2.65% [-9.56%, +0.49%]` (`16/40`) | `fp99 -0.45%`, `hp99 +5.65%`, `cpu +0.42%` | `+4,096 B` |
+| `gateway_mesh_hol` `oversub4c` | 20 | 16,991.5 | `+1.68% [-0.81%, +4.61%]` (`11/20`) | `+0.08% [-3.17%, +8.26%]` (`10/20`) | `fp99 +1.99%`, `hp99 -5.62%`, `cpu -0.09%` | `+4,096 B` |
+| `raft_log` `normal` | 60 | 182,988.0 | `+0.93% [-8.95%, +8.45%]` (`31/60`) | `+4.35% [-8.97%, +9.65%]` (`31/60`) | `p99 -3.01%`, `max -16.10% [-26.96%, -2.88%]`, `cpu -0.68%` | `+0 B` |
+| `raft_log` `oversub4c` | 40 | 73,648.6 | `-0.59% [-3.28%, +6.46%]` (`19/40`) | `-16.29% [-18.16%, -10.15%]` (`5/40`) | `p50 -8.98% [-14.05%, -1.10%]`, `p99 +3.29%`, `cpu -1.80%` | `+0 B` |
+| `pubsub_mesh` `normal` | 40 | 3,000,095.5 | `-8.64% [-14.31%, +1.19%]` (`15/40`) | `+10.41% [+1.86%, +17.45%]` (`27/40`) | `p99 +2.08%`, `rem_p99 -3.68%`, **`cpu +4.37% [+0.76%, +10.22%]`** | `+0 B` |
+| `pubsub_mesh` `oversub4c` | 40 | 1,486,675.6 | `-3.88% [-10.26%, +5.88%]` (`17/40`) | `-1.56% [-12.08%, +2.07%]` (`19/40`) | `p99 +2.08%`, `rem_p99 +3.34%`, `cpu -0.54%` | `+0 B` |
+| `kv_cluster` `normal` | 20 | 292,687.6 | `+3.57% [-3.58%, +19.20%]` (`12/20`) | `+29.87% [+18.93%, +48.08%]` (`19/20`) | `p95 -28.42% [-54.95%, -8.45%]`, `p99 -0.58%`, `cpu -2.42%` | `+0 B` |
+| `kv_cluster` `oversub4c` | 20 | 165,683.2 | `-1.05% [-5.80%, +8.79%]` (`9/20`) | `+38.26% [+16.21%, +46.43%]` (`19/20`) | `p99 +1.72%`, `cpu +1.46%` | `+0 B` |
+
+**Rejected Wave 7 candidates (`Q2` / `Q3`):**
+* `Q2` `gw_auth_c4` (`gateway_mesh/normal`): init `n=60` vs `pion` `-2.88% [-8.56%, +2.00%]` (`25/60`), ext `n=60` vs `pion` `-5.95% [-8.53%, -1.88%]` (`19/60`), merged `n=120` vs `pion` **`-4.21% [-7.38%, -1.23%]` (`44/120`)** → **FAIL**. (Vs `base` `n=120`: `+2.11% [-1.52%, +8.31%]`, `fp95 -8.73% [-16.60%, -2.48%]`, `fp99 -1.87%`, `hp99 -1.12%`.)
+* `Q3` `pubsub_both_try` (`pubsub_mesh`): `normal` `n=40` vs `base` **`del/s -19.66% [-29.78%, -4.80%]` (`10/40`), `cpu +21.50% [+14.86%, +27.05%]`**; `oversub4c` `n=40` vs `base` `del/s +3.70% [-1.36%, +12.96%]` but **`p50 +24.13% [+9.60%, +44.37%]`, `p95 +26.64% [+7.18%, +44.96%]`, `p99 +20.36% [+2.09%, +43.45%]`, `rem_p99 +21.03% [+1.21%, +47.90%]`** → **FAIL**.
+
+## Wave 6 653-row elimination ledger (all `errors=0`, `cpu_before < 10%`)
+
+Archive: [docs/raw/pion_aio_slice8_wave6/](raw/pion_aio_slice8_wave6/) (9 JSONLs + `manifest_w6.json`).
+* **`raft_log` core curve (`oversub4c`, `w6b_curve_oversub` `n=10` + `w6b_c12_oversub` `n=10` + `w6b_c12_normal` `n=10`):**
+  * `raft_c1` (`1` core): `normal` `-28.71%` paired vs `base` (`0/10`, `-29.78%` vs `pion`); `oversub4c` `+4.70%` vs `base` (`-11.63%` vs `pion`).
+  * `raft_c2` (`2` cores): `w6b_curve_oversub` `+8.29%` vs `base` (`-9.21%` vs `pion`), but `w6b_c2_final_oversub_20` (`n=20`) only `+1.10%` vs `base` (`-16.25%` vs `pion`, `1/20`) and `w6b_c2_final_normal_20` (`n=20`) `-5.66%` vs `base` (`+2.98%` vs `pion`).
+  * `raft_c4` (`4` cores): `w6b_curve_oversub` `-6.72%` vs `base` (`-17.32%` vs `pion`); `w6b_main_oversub_partial33` (`n=6/7`) `-1.24%` vs `base` (`-15.38%` vs `pion`).
+  * `raft_c6_diag` (`6` cores): `w6b_curve_oversub` `-8.42%` vs `base` (`-21.78%` vs `pion`).
+  * Variants with `#1023` (`869ae6bf`) and/or `ack` tweak showed no consistent gain over `raft_base` (`raft_c2_1023`/`raft_c2_ack_1023` `oversub4c` `-12.28%`/`-12.96%` paired vs `pion`). All eliminated; `raft_log` stays at `cores=min(workers, 3)`.
+* **`gateway_mesh / normal` ablations:**
+  * `w6a_gw_normal_10` (`n=10`): `gw_client_try` `-3.49%` paired vs `base` (`-10.55%` vs `pion`), `gw_be_1ch` `-6.23%` vs `base` (`-10.15%` vs `pion`), `gw_1023` `+1.07%` vs `base` (`-5.16%` vs `pion`), `gw_auth_c1` `+1.06%` vs `base` (`-4.07%` vs `pion`), `gw_auth_c4` `+2.53%` vs `base` (`-4.40%` vs `pion`; later failed Wave 7 `Q2`).
+  * `w6a_gw_winners_20` (`n=20`): `gw_auth_c1` `-7.82%` paired vs `base` (`-6.61%` vs `pion`), `gw_auth_c1_1023` `-14.33%` vs `base` (`-14.67%` vs `pion`).
+  * `w6a_c2_final_normal_20` (`n=20`): `gw_auth_c2` `-6.83%` vs `base` (`-5.67%` vs `pion`), `gw_auth_c2_1023` `-1.29%` vs `base` (`-4.99%` vs `pion`), `gw_1023` `+0.77%` vs `base` (`-3.21%` vs `pion`).
+  * None produced reproducible gains; all eliminated.
+
+## Daily-host (16-thread Linux reference host) `pubsub_mesh` 20-round latency comparison (PR #14 vs Wave 3 vs `pion`)
+
+Archive: [ab_pubsub_pr14_2027-01-01_pvg2.jsonl](raw/pion_aio_slice8_wave7/ab_pubsub_pr14_2027-01-01_pvg2.jsonl) (160 accepted rows) and [ab_pubsub_pr14_2027-01-01_pvg2.rejected.jsonl](raw/pion_aio_slice8_wave7/ab_pubsub_pr14_2027-01-01_pvg2.rejected.jsonl) (24 rejected rows).
+
+| Regime | Variant | n | `del/s` med | `p50` / `p95` / `p99` (ms) | `rem p50` / `rem p99` (ms) | CPU s | RSS MiB | Paired vs Wave 3 (`aio-5cf386fb`) | Paired vs `pion-d5e2bb32` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| `normal` | `aio-5cf386fb` (Wave 3) | 20 | 2,660,144.3 | 3.51 / 19.86 / 27.52 | 4.99 / 27.73 | 1.094 | 26.94 | — | — |
+| `normal` | `aio-c869c113` (PR #14) | 20 | 2,710,621.9 | 2.80 / 12.52 / 17.29 | 3.39 / 18.29 | 1.102 | 24.14 | `del/s -4.26%`, `p50 -22.48%`, **`p99 -36.34%`**, `rem_p99 -37.03%` | `del/s +22.75%`, **`p50 +81.89%`, `p99 +43.66%`**, `rem_p99 +44.64%` |
+| `normal` | `pion-d5e2bb32` | 20 | 2,240,988.9 | 1.40 / 7.84 / 13.44 | 1.59 / 14.01 | 1.559 | 10.77 | — | — |
+| `oversub4c` | `aio-5cf386fb` (Wave 3) | 20 | 1,185,046.0 | 5.31 / 24.30 / 32.79 | 7.05 / 34.00 | 0.731 | 27.18 | — | — |
+| `oversub4c` | `aio-c869c113` (PR #14) | 20 | 1,246,645.6 | 4.76 / 20.20 / 28.55 | 6.18 / 30.13 | 0.739 | 27.98 | `del/s +3.36%`, `p50 -11.27%`, **`p99 -14.73%`**, `rem_p99 -13.52%` | `del/s +5.45%`, **`p50 +68.42%`, `p99 +57.82%`**, `rem_p99 +53.69%` |
+| `oversub4c` | `pion-d5e2bb32` | 20 | 1,138,779.8 | 2.75 / 11.87 / 17.35 | 3.88 / 18.76 | 0.775 | 14.29 | — | — |
+
+PR #14 (`pubsub_peer_try`) substantially lowers `pubsub_mesh` tail latency vs Wave 3 (`p99 -36.34%` / `-14.73%`), yet remains materially slower in latency than hand-written `pion` (`p50 +81.89%` / `+68.42%`, `p99 +43.66%` / `+57.82%`).
+
+## PR #15 binaries, sizes, SHA-256 & section parity (`pionc 0.4.2` `052cf6d5` + `aio v0.15.8` `c9de3003`)
+
+Full gate log: [verify_pr15.log](raw/pion_aio_slice8_wave7/verify_pr15.log) (`build_pion_aio.sh`, `pionc test --locked --only-pkg --json` `raft_log` 2/2 & `kv_cluster` 3/3, `verify.py --runtimes pion,pion_aio`, `bench_slice8.py` rev-pair guard + historical archives, and `10/10` `scripts/run_one.py <sc> pion_aio 4 --quick --audit-nodes`).
+
+| Package | Wave 7 `v0158` built / stripped (B) | PR #15 built / stripped (B) | Δ vs Wave 7 `v0158` | PR #15 unstripped SHA-256 | PR #15 stripped SHA-256 | Section parity vs Wave 7 `v0158` |
+| --- | ---: | ---: | ---: | --- | --- | --- |
+| `kv_cluster` | 287,968 / 251,008 | 287,944 / **251,136** | `-24` / `+128 B` | `8bd17fcbf138a876e13c20184969b3b8af8634367090ade9ea809f0daad4e55d` | `360885c272b20ced4b93b643f3957c760e8b7589a9ac9b80a64f4146faabc713` | Changed (P2-1 `shutdown_shards_bounded` + git prov note) |
+| `pubsub_mesh` | 283,368 / 246,816 | 283,496 / **246,944** | `+128` / `+128 B` | `68ecc55d0f190c2b029c0e0af48f9b4e19264afbbe1a7e71d483ed5144963dd2` | `70a6081c83b4b0d14c91838ef8201989af176272ea6774b57dcf702041354747` | **6/6 code/data sections byte-identical** (`.text`/`.rodata`/`.data`/`.data.rel.ro`/`.eh_frame`/`.eh_frame_hdr`) |
+| `raft_log` | 287,072 / 250,936 | 287,208 / **251,072** | `+136` / `+136 B` | `4b345e0124b716f16b122e47aaab6f2250a255228e87310a3a23f4bc311dfb83` | `e2fa5b4ca98db4aac28e97263d695c6de0396490352447b8f6cfad7873bb6e72` | **6/6 code/data sections byte-identical** |
+| `gateway_mesh` | 321,904 / 279,920 | 322,040 / **280,056** | `+136` / `+136 B` | `2ca2cd5aa8aa7ad3111e2d26f27ce3195202a4f69734530f8efa15948cf61e08` | `717584a42ad7c949de60c96169e978f05b0b5e17d8869c60e71907544151701e` | **6/6 code/data sections byte-identical** |
+
+The `+128 B` / `+136 B` difference on unchanged `pubsub_mesh`/`raft_log`/`gateway_mesh` is **solely** the embedded `pion-prov-v1` provenance record: Wave 7 built from a `.git`-less copy (`root.source: {"kind":"local"}`), whereas PR #15 built inside a git worktree (`root.source: {"kind":"git","url":"https://github.com/AFK-surf/netbench.git","rev":"4753e1996553eadc662760eaf15f7fe641f3cdb5","subdir":"impl/pion_aio/..."}`). All code/data sections, `layer1_sha256`, and package `tree_sha256` match Wave 7 `v0158` identically, and rebuilding the `.git`-less Wave 7 `pubsub_mesh` directory reproduces `6f795ed3...` / `c5b57ffe...` byte-for-byte.
+
+---
+
 # Wave 5 (`pionc 0.4.2` + `aio` `b344d375` closure fixes + `pubsub_peer_try` — quiet 920-run AB/BA)
 
-**2026-12-31 · `pion-native` `b344d3751f278a3714c8cdda4a95ba3de398b272` (`AFK-surf/pion-native#1023` still open; `aio` pin unchanged) · `pionc 0.4.2` (`052cf6d59dfa2d7e75afd29a7776168c477fe9b7`, `compiler_id=v1:7fb4c433f6ce3c077ebd50c8121ab7f2386ca68acb1b0ce77e6cfdd3913998cc:df1d1edb8360bff9f8d5d16de21612ecd592ecb061ce1dbc31e66c4e334d00bb`, `qbe_src_id=deba96224e0f0ba0a12b4eda81f8d17a0973772969f15a5c87644d7f8d5bb4bd`) · Linux x86_64.**
+**2026-12-31 · `pion-native` `b344d3751f278a3714c8cdda4a95ba3de398b272` (`AFK-surf/pion-native#1023` subsequently merged and bumped via `aio v0.15.8` `c9de3003` in Wave 7 / PR #15 above) · `pionc 0.4.2` (`052cf6d59dfa2d7e75afd29a7776168c477fe9b7`, `compiler_id=v1:7fb4c433f6ce3c077ebd50c8121ab7f2386ca68acb1b0ce77e6cfdd3913998cc:df1d1edb8360bff9f8d5d16de21612ecd592ecb061ce1dbc31e66c4e334d00bb`, `qbe_src_id=deba96224e0f0ba0a12b4eda81f8d17a0973772969f15a5c87644d7f8d5bb4bd`) · Linux x86_64.**
 
 > **Status: PR #14 Wave 5 quiet 920-run (460-pair) AB/BA evaluation (`cpu_before_pct` `0.00%..9.82%`, median `0.25%`, `920/920 < 10.0%`; `cpu_during_pct` `12.28%..82.32%`, median `26.99%`; `cpu_after_pct` `0.00%..97.84%`, median `0.31%`, with `18/920` post-run spikes `>= 20%` retained unaltered).**
 >
