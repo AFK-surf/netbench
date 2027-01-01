@@ -1,0 +1,76 @@
+[
+  {
+    "var": "v0158",
+    "app": "kv_cluster",
+    "raw_b": 287816,
+    "strip_b": 251008,
+    "sha256": "8d2494edfeac51c497ed8b9e5e80109a638f04affb5497a4c7627926cadc75b2",
+    "aio_expected": "c9de300387720a6e0b1141eb1e194ee1b63b5830",
+    "revs_in_prov": [
+      "c9de300387720a6e0b1141eb1e194ee1b63b5830"
+    ],
+    "pionc_ok": true
+  },
+  {
+    "var": "v01510",
+    "app": "kv_cluster",
+    "raw_b": 292160,
+    "strip_b": 255104,
+    "sha256": "7c31e004e575d85e9aa2278556253c5ed077b8bda6735d0decac8f29190891d4",
+    "aio_expected": "3f4708e3",
+    "revs_in_prov": [
+      "3f4708e3fac8610c96c1a8b0633dec1201fa9d45"
+    ],
+    "pionc_ok": true
+  },
+  {
+    "var": "pr16",
+    "app": "kv_cluster",
+    "raw_b": 292392,
+    "strip_b": 255232,
+    "sha256": "cd472919bb54120c169239e0e9913ec5a6198a29e952b336af62fc134526482e",
+    "aio_expected": "f267459a8c0614c51eed29349f9b62ad76a40afb",
+    "revs_in_prov": [
+      "66106b51b9b32d9b663ca2366503bb55feb7d69f",
+      "f267459a8c0614c51eed29349f9b62ad76a40afb"
+    ],
+    "pionc_ok": true
+  },
+  {
+    "var": "v0158",
+    "app": "raft_log",
+    "raw_b": 287072,
+    "strip_b": 250936,
+    "sha256": "145af82ea4591c631fe079193873f9125bcba46c7f8851be0ae1fe4dee07be97",
+    "aio_expected": "c9de300387720a6e0b1141eb1e194ee1b63b5830",
+    "revs_in_prov": [
+      "c9de300387720a6e0b1141eb1e194ee1b63b5830"
+    ],
+    "pionc_ok": true
+  },
+  {
+    "var": "v01510",
+    "app": "raft_log",
+    "raw_b": 287320,
+    "strip_b": 250936,
+    "sha256": "fe5d6f0da7eaafdd4ba4d8547e88f106bf1b92d758240ad7d7083fc33a63c3b0",
+    "aio_expected": "3f4708e3",
+    "revs_in_prov": [
+      "3f4708e3fac8610c96c1a8b0633dec1201fa9d45"
+    ],
+    "pionc_ok": true
+  },
+  {
+    "var": "pr16",
+    "app": "raft_log",
+    "raw_b": 287560,
+    "strip_b": 251072,
+    "sha256": "a4e99f9a882f66519366e1c5a7104ecde20a074ad87bfb6c3909ea442975c2e0",
+    "aio_expected": "f267459a8c0614c51eed29349f9b62ad76a40afb",
+    "revs_in_prov": [
+      "66106b51b9b32d9b663ca2366503bb55feb7d69f",
+      "f267459a8c0614c51eed29349f9b62ad76a40afb"
+    ],
+    "pionc_ok": true
+  }
+]

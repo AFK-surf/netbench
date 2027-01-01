@@ -64,11 +64,13 @@ AIO_REV_5299 = "5299ae3233c00f5b2b4256cbf2cbf22cdb0e6c24"
 AIO_REV_2C44 = "2c446ac5fa198d68ade2ddc1208d700e8de49dc1"
 AIO_REV_B344 = "b344d3751f278a3714c8cdda4a95ba3de398b272"
 AIO_REV_C9DE = "c9de300387720a6e0b1141eb1e194ee1b63b5830"
+AIO_REV_F267 = "f267459a8c0614c51eed29349f9b62ad76a40afb"
 KNOWN_AIO_REV_PAIRS = frozenset({
     (AIO_REV_9728, AIO_REV_5299),
     (AIO_REV_5299, AIO_REV_2C44),
     (AIO_REV_2C44, AIO_REV_B344),
     (AIO_REV_B344, AIO_REV_C9DE),
+    (AIO_REV_C9DE, AIO_REV_F267),
 })
 EXPECTED_RAFT_FULL_IDX = 55000
 EXPECTED_PUBSUB_FULL_DELIVERED = 360000
@@ -928,7 +930,7 @@ def summarize_and_validate(jsonl_path: Path, max_cpu_before: float = 15.0) -> No
                         elif nname.startswith("backend"):
                             if flds.get("mode") != "pool" or flds.get("io_cores") != "1" or flds.get("compute_workers") != str(wpn) or fds != 1:
                                 raise ValueError(f"row {i} ({key}): aio 2c446ac5 {nname} must run mode=pool with 1 io_uring fd")
-                elif aio_rev in (AIO_REV_B344, AIO_REV_C9DE):
+                elif aio_rev in (AIO_REV_B344, AIO_REV_C9DE, AIO_REV_F267):
                     if sc == "kv_cluster":
                         if flds.get("lanes") != str(wpn) or flds.get("cores") != str(wpn) or fds != wpn:
                             raise ValueError(f"row {i} ({key}): aio {aio_rev[:8]} kv_cluster {nname} must run lanes={wpn} cores={wpn} with {wpn} io_uring fds")

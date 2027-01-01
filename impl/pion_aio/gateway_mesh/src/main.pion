@@ -115,7 +115,7 @@ fn backend_pool_writer(io : aio::Io, l : aio::Listener, c : aio::Conn, done_ch :
     if item.kind == 0 {
       write_wok(o, item)
       completed = completed + 1L
-      if !o.flush(io, c) {
+      if !o.flush_try(io, c) {
         io.close(c)
         done_ch.close()
         return
@@ -171,7 +171,12 @@ fn backend_pool_conn(io : aio::Io, l : aio::Listener, c : aio::Conn, work_ch : C
       let seed = match wire::parse_i64(r.buf, s3 + 1, s4) { Some(v) => v; None => break }
       let iters = match wire::parse_i64(r.buf, s4 + 1, r.hi) { Some(v) => v; None => break }
       // Blindly enqueue every WORK request (regardless of kind/iters) onto the shared pool.
-      if !(io.put(work_ch, WorkJob::{ seed: seed, iters: iters, id_raw: id_raw, done_ch: done_ch }) is Ok(true)) {
+      let job = WorkJob::{ seed: seed, iters: iters, id_raw: id_raw, done_ch: done_ch }
+      let sent = match work_ch.try_send(job) {
+        Ok(ok) => ok
+        Err(_) => io.put(work_ch, job) is Ok(true)
+      }
+      if !sent {
         done_ch.close()
         return Ok(())
       }

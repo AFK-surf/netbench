@@ -1,3 +1,94 @@
+# Wave 15 (`aio f267459a` / `#1060` + `gateway_mesh` `be_try_only` — PR #16)
+
+**2027-01-01 · `pion-native` `f267459a8c0614c51eed29349f9b62ad76a40afb` (includes `aio v0.15.10`, `v0.15.11`, and merged `AFK-surf/pion-native#1060`) · `pionc 0.4.2` (`052cf6d59dfa2d7e75afd29a7776168c477fe9b7`, `compiler_id=v1:7fb4c433f6ce3c077ebd50c8121ab7f2386ca68acb1b0ce77e6cfdd3913998cc:df1d1edb8360bff9f8d5d16de21612ecd592ecb061ce1dbc31e66c4e334d00bb`, `qbe_src_id=deba96224e0f0ba0a12b4eda81f8d17a0973772969f15a5c87644d7f8d5bb4bd`) · `GNU ld 2.44` · Linux `6.12.122+deb13-amd64` x86_64 (16T).**
+
+> **PR #16 summary (root fix + 5-line gateway change; benchmarked binaries built at `66106b51`, branch rebased cleanly onto `main` `fddf903a` with zero changes to `impl/` between `66106b51` and `fddf903a`):**
+> * **Root fix (upstream, zero `WorkPool`):** `AFK-surf/pion-native#1060` (`f267459a`) fixes parallel OS-thread wakeups in `pion_aio_chan.h` via a 1-byte leaky bucket (`uint8_t slow` + `gives_back` + `woke_just_now` + `MY_WOKE`; known upstream trade-off: roughly 2–4 µs extra overhead per send that must wake an OS thread). All 5 `impl/pion_aio/{wire,kv_cluster,pubsub_mesh,raft_log,gateway_mesh}/{pion.toml,pion.lock}` are bumped from `c9de3003` (`v0.15.8`) to `f267459a`.
+> * **Minimal app change (`impl/pion_aio/gateway_mesh/src/main.pion`, `+7/-2`):** `backend_pool_writer` uses `o.flush_try(io, c)` instead of `o.flush(io, c)`, and `backend_pool_conn` tries `work_ch.try_send(job)` with fallback `io.put(work_ch, job) is Ok(true)`. The other 3 services (`kv_cluster`, `pubsub_mesh`, `raft_log`) have **zero source changes**.
+> * **Headline (`gateway_mesh` fixed):** On the single-host 840-row main 10-cell table (`linux-x86_64-7745hx`, Williams 3×3 exact balanced pairing, `cpu_before < 10.0%` on all rows, `errors=0`, `bad_exit=0`, `sha_mismatch=0`, 20,000-iter bootstrap 95% CI, seed `20261231`), `gateway_mesh/normal` jumps from `-8.05%` vs `pion` (PR #15) to **`+21.68% [+12.14%, +26.13%] (34/40)` vs `all_pion`** and **`+28.98% [+16.47%, +44.98%] (37/40)` vs `v0158`** (`fp95 -45.06%`, `fp99 -35.07%`, `cpu -5.62%`). `gateway_mesh/oversub4c` reaches **`+43.50%` vs `all_pion`** and **`+18.27%` vs `v0158`**.
+> * **Self-set `-5%` throughput non-inferiority bar vs `all_pion` (throughput only; NOT an official SLA):** **7 met / 2 undecided / 1 missed** (same-round `v0158`: **4 met / 5 undecided / 1 missed**; PR #15: 5 met / 3 undecided / 2 missed).
+>   * **Met** (CI lower bound `>= -5%`, 7): `gateway_mesh/normal` (`+21.68%`), `gateway_mesh/oversub4c` (`+43.50%`), `gateway_mesh_hol/oversub4c` (`+2.05%`; bootstrap CI lower bound `-3.14%` passes, while exact median CI lower bound is `-5.11%`, right on the line), `kv_cluster/normal` (`+27.12%`), `kv_cluster/oversub4c` (`+24.02%`), `pubsub_mesh/normal` (`+20.25%`), `pubsub_mesh/oversub4c` (`+5.46%`).
+>   * **Undecided** (median `>= -5%`, CI lower bound `< -5%`, 2): `gateway_mesh_hol/normal` (`-2.13% [-5.06%, +3.83%]`), `raft_log/normal` (`-3.25% [-12.92%, +3.63%]`).
+>   * **Missed** (median `< -5%`, 1): `raft_log/oversub4c` (`-14.00% [-20.34%, -10.69%]`, `3/30`, `cpu -12.05%`, `p95 +65.78%`, `p99 +19.70%`).
+> * **Archive:** [docs/raw/pion_aio_slice8_wave15/](raw/pion_aio_slice8_wave15/) — **16 JSONL files / 1,200 sanitized rows** (`840` main 10-cell + `120` `w15_2b` `kv_cluster` replication + `120` `w15_3` 3-way bisect + `120` isolated `linux-x86_64-8845hs` `kv_cluster` replication), plus `manifest.json`, `bisect_audit.json`, `w15_summary.md`, `w15_bisect_summary.md`, and `w15_8845hs_kv_summary.md`.
+
+## Binary sizes & `.pion.prov` (`pionc 0.4.2 052cf6d5` + `GNU ld 2.44`)
+
+| Service | `all_pion` strip | `v0158` raw / strip | `pr16` raw / strip | `pr16` vs `v0158` strip | `pr16` `.pion.prov` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `gateway_mesh` | 90,376 B (88.26 KB) | 321,904 / 279,920 B (273.36 KB) | 326,760 / 284,152 B (277.49 KB) | `+4,232 B` | 1,647 B |
+| `raft_log` | 65,472 B (63.94 KB) | 287,072 / 250,936 B (245.05 KB) | 287,560 / 251,072 B (245.19 KB) | `+136 B` | 1,395 B |
+| `pubsub_mesh` | 65,480 B (63.95 KB) | 283,368 / 246,816 B (241.03 KB) | 287,944 / 251,040 B (245.16 KB) | `+4,224 B` | 1,401 B |
+| `kv_cluster` | 69,552 B (67.92 KB) | 287,816 / 251,008 B (245.12 KB) | 292,392 / 255,232 B (249.25 KB) | `+4,224 B` | 1,399 B |
+
+(Bisect-only `v01510` `aio 3f4708e3`: `kv_cluster` `292,160 / 255,104 B (249.12 KB)`, `raft_log` `287,320 / 250,936 B (245.05 KB)`.)
+
+## Main 10-cell table (`840/840`, single host `linux-x86_64-7745hx`, Williams 3×3)
+
+| Cell | `n` | `all_pion` med | `v0158` med | `pr16` med | `pr16` vs `all_pion` paired `[95% CI]` (`W/n`) | `pr16` vs `v0158` paired `[95% CI]` (`W/n`) | `cpu_s` Δ vs `v0158` | `rss` Δ vs `v0158` |
+| --- | ---: | ---: | ---: | ---: | --- | --- | --- | --- |
+| `gateway_mesh/normal` | 40 | 135,326.8 | 125,818.6 | 154,218.4 | `+21.68% [+12.14%, +26.13%] (34/40)` | **`+28.98% [+16.47%, +44.98%] (37/40)`** | `-5.62% [-7.30%, -2.99%]` | `+0.32% [-0.71%, +1.42%]` |
+| `gateway_mesh/oversub4c` | 20 | 44,926.1 | 49,705.9 | 58,941.4 | `+43.50% [+21.32%, +59.08%] (17/20)` | **`+18.27% [+4.35%, +25.69%] (14/20)`** | `+0.72% [-8.82%, +3.64%]` | `-0.04% [-2.80%, +3.02%]` |
+| `gateway_mesh_hol/normal` | 40 | 47,016.1 | 44,330.9 | 46,355.1 | `-2.13% [-5.06%, +3.83%] (18/40)` | `+3.41% [-1.15%, +8.86%] (24/40)` | `-1.09% [-3.93%, +0.64%]` | `+0.16% [-0.20%, +1.13%]` |
+| `gateway_mesh_hol/oversub4c` | 20 | 15,537.6 | 15,001.5 | 15,628.5 | `+2.05% [-3.14%, +9.17%] (12/20)` | `+4.89% [-1.86%, +8.42%] (13/20)` | `-1.18% [-2.17%, +1.48%]` | `+0.45% [-2.12%, +0.97%]` |
+| `kv_cluster/normal` | 20 | 216,766.5 | 283,817.8 | 271,205.5 | `+27.12% [+17.09%, +32.14%] (19/20)` | `-4.37% [-10.90%, +2.97%] (7/20)` | `+2.00% [-5.54%, +6.97%]` | `-0.18% [-0.94%, +1.15%]` |
+| `kv_cluster/oversub4c` | 20 | 136,162.5 | 170,664.1 | 165,206.2 | `+24.02% [+13.25%, +39.53%] (18/20)` | `-2.80% [-11.45%, +6.44%] (8/20)` | `+1.44% [-4.14%, +7.80%]` | `+0.12% [-0.78%, +1.72%]` |
+| `pubsub_mesh/normal` | 30 | 2,872,012.7 | 3,011,627.8 | 3,185,906.0 | `+20.25% [+6.32%, +29.49%] (22/30)` | `+1.30% [-5.05%, +18.92%] (17/30)` | `-7.38% [-13.33%, -2.39%]` | `-6.01% [-11.72%, +1.92%]` |
+| `pubsub_mesh/oversub4c` | 30 | 1,590,821.4 | 1,587,767.8 | 1,628,708.4 | `+5.46% [-2.96%, +12.67%] (18/30)` | `+5.83% [-4.48%, +13.32%] (18/30)` | `-2.64% [-6.21%, +1.80%]` | `-2.94% [-7.37%, +3.17%]` |
+| `raft_log/normal` | 30 | 191,657.6 | 182,661.0 | 178,704.8 | `-3.25% [-12.92%, +3.63%] (12/30)` | `+6.72% [-9.72%, +16.08%] (17/30)` | `-1.16% [-4.99%, +1.56%]` | `-0.25% [-0.75%, +0.91%]` |
+| `raft_log/oversub4c` | 30 | 84,201.2 | 72,646.2 | 73,131.8 | **`-14.00% [-20.34%, -10.69%] (3/30)`** | `+1.07% [-2.94%, +3.46%] (16/30)` | `+1.73% [-2.45%, +4.08%]` | `+0.12% [-0.26%, +0.36%]` |
+
+**Latency (`P50` / `P95` / `P99`, ms; `fast` requests for `gateway_mesh*`), CPU, and RSS — `pr16` vs `all_pion` (and key `pr16` vs `v0158` shifts; **bold** = entire 95% CI wholly slower than `all_pion`):**
+
+| Cell | `n` | `P50` `pr16`/`v0158`/`all_pion` (ms) | `P95` `pr16`/`v0158`/`all_pion` (ms) | `P99` `pr16`/`v0158`/`all_pion` (ms) | `cpu_s` `pr16`/`all_pion` (paired Δ) | `rss_mb` `pr16`/`all_pion` (paired Δ) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `gateway_mesh/normal` | 40 | 0.39 / 0.38 / 0.48 | 1.39 / 2.68 / 1.89 (`-45.06%` vs `v0158`) | 9.01 / 12.52 / 11.82 (`-35.07%` vs `v0158`) | 1.562 / 1.762 (`-10.99%`) | 12.55 / 7.08 (`+79.19%`) |
+| `gateway_mesh/oversub4c` | 20 | 1.39 / 1.62 / 1.91 (`-12.03%` vs `v0158`) | 6.50 / 6.73 / 7.11 (`-3.70%` vs `v0158`) | 9.41 / 9.30 / 10.31 | 1.144 / 1.290 (`-13.04%`) | 13.48 / 8.10 (`+67.50%`) |
+| `gateway_mesh_hol/normal` | 40 | 1.67 / 1.71 / 1.65 | 7.45 / 7.88 / 7.04 | 15.16 / 15.94 / 16.57 | 1.188 / 1.191 (`-0.01%`) | 12.54 / 7.00 (`+79.75%`) |
+| `gateway_mesh_hol/oversub4c` | 20 | 6.33 / 6.74 / 6.37 (`-5.20%` vs `v0158`) | 18.71 / 19.19 / 19.45 | 24.83 / 25.20 / 25.29 | 1.053 / 1.077 (`-2.64%`) | 13.38 / 8.04 (`+68.52%`) |
+| `kv_cluster/normal` | 20 | 0.40 / 0.41 / 0.59 | 1.47 / 0.90 / 2.16 | 17.70 / 18.83 / 17.12 | 1.516 / 2.068 (`-26.86%`) | 16.15 / 8.17 (`+98.46%`) |
+| `kv_cluster/oversub4c` | 20 | 0.95 / 0.77 / 1.27 (`+24.12%` vs `v0158`*) | 5.28 / 5.38 / 5.79 | 8.05 / 8.46 / 8.42 | 1.172 / 1.492 (`-22.69%`) | 17.20 / 9.59 (`+80.09%`) |
+| `pubsub_mesh/normal` | 30 | **2.10** / 2.02 / **1.63 (`+55.71%`)** | 20.52 / 20.19 / 24.71 | 29.85 / 29.41 / 37.87 | 0.825 / 1.148 (`-27.99%`) | 25.62 / 19.95 (`+33.21%`) |
+| `pubsub_mesh/oversub4c` | 30 | **3.83** / 3.89 / **2.45 (`+60.13%`)** | **15.94** / 17.04 / **12.51 (`+35.54%`)** | **22.05** / 25.55 / **18.29 (`+33.61%`)** | 0.538 / 0.575 (`-6.45%`) | 27.70 / 16.70 (`+67.01%`) |
+| `raft_log/normal` | 30 | **0.20** / 0.18 / **0.16 (`+18.32%`)** | **0.32** / 0.30 / **0.25 (`+23.43%`)** | 0.82 / 0.76 / 0.64 | 1.208 / 1.568 (`-22.05%`) | 30.15 / 29.59 (`+2.89%`) |
+| `raft_log/oversub4c` | 30 | 0.53 / 0.57 / 0.51 (`-4.47%` vs `v0158`) | **3.45** / 3.10 / **2.10 (`+65.78%`; `+17.62%` vs `v0158`*)** | **6.23** / 6.11 / **5.24 (`+19.70%`)** | 0.955 / 1.107 (`-12.05%`) | 30.36 / 27.46 (`+10.42%`) |
+
+Three additional latency metrics outside the columns above are also wholly slower than `all_pion`: `gateway_mesh_hol/oversub4c` `heavy_p50` (`+7.11% [+2.13%, +13.38%]`), `pubsub_mesh/oversub4c` `remote_p50` (`+45.89% [+30.11%, +62.09%]`), and `pubsub_mesh/oversub4c` `remote_p99` (`+32.79% [+10.21%, +61.51%]`). Across all `42` tracked latency metrics, `pr16` vs `all_pion` is **11 wholly slower / 11 wholly faster / 20 tied** (vs PR #15's 16 wholly slower / 14 wholly faster / 12 tied). \*See replication and 3-way bisect below for `kv_cluster/oversub4c` and `raft_log/oversub4c`.
+
+## Full disclosures: load outliers, `kv_cluster` replication, and 3-way bisect
+
+1. **Main `normal` `cpu_after >= 10%` (`31/480` rows, all retained unaltered; `cpu_before < 10.0%` on every row):**
+   * `gateway_mesh/normal`: `15/120` (max `21.63%`: `r=6 s=1 v0158`, `r=0 s=2 pr16 ca=21.05%`, `r=5 s=1 all_pion ca=17.52%`)
+   * `gateway_mesh_hol/normal`: `9/120` (max `54.13%`: `r=29 s=2 pr16 tput=18,295.4`, `r=37 s=1 pr16 ca=21.00%`, `r=39 s=0 pr16 ca=17.72%`)
+   * `kv_cluster/normal`: `5/60` (max `45.23%`: `r=4 s=2 v0158 tput=197,195.2`, `r=9 s=2 all_pion ca=22.78%`, `r=5 s=1 all_pion ca=15.79%`)
+   * `pubsub_mesh/normal`: `0/90` (max `8.33%`)
+   * `raft_log/normal`: `2/90` (max `51.04%`: `r=29 s=2 pr16 tput=148,425.4`, `r=3 s=1 v0158 ca=12.54%`)
+   * In `w15_2b_kv_normal_20.jsonl`: `4/60` `ca>=10%` (max `18.55%`: `r=14 s=1 all_pion qps=114,545.8`).
+
+2. **`kv_cluster/oversub4c` — 4 cohorts + pooled `n=60` (`pr16` vs `v0158`: slower `p50` in the first run and in its repeat, not in the other two; neither confirmed nor ruled out):** `kv_cluster/src/main.pion` does not use `Channel` on its hot path (32-shard `Mutex`; `ready_ch`/`ended` used only at start/stop).
+
+   | Cohort (host, file) | `n` | `qps` Δ `[95% CI]` (`W/n`) | `p50` Δ `[95% CI]` (`W/n`) | `cpu_s` Δ `[95% CI]` (`W/n`) |
+   | --- | ---: | --- | --- | --- |
+   | `7745hx` `w15_2` (main) | 20 | `-2.80% [-11.45%, +6.44%] (8/20)` | `+24.12% [+8.34%, +33.86%] (15/20)` | `+1.44% [-4.14%, +7.80%] (11/20)` |
+   | `7745hx` `w15_2b` (rep) | 20 | `-7.56% [-10.98%, -2.30%] (6/20)` | `+12.56% [+1.38%, +20.10%] (14/20)` | `+2.40% [+1.09%, +5.21%] (15/20)` |
+   | `7745hx` `w15_2` + `w15_2b` | 40 | `-6.43% [-9.46%, -1.05%] (14/40)` | `+16.69% [+8.90%, +24.71%] (29/40)` | `+2.25% [+0.05%, +4.14%] (26/40)` |
+   | `7745hx` `w15_3` (bisect) | 20 | `+0.24% [-5.05%, +11.45%] (10/20)` | `-4.98% [-17.63%, +5.40%] (8/20)` | `-1.84% [-3.60%, +2.53%] (8/20)` |
+   | **`7745hx` POOLED** | **60** | **`-4.88% [-7.64%, +0.69%] (24/60)`** | **`+10.01% [-1.74%, +14.88%] (37/60)`** | **`+1.39% [-1.63%, +3.37%] (34/60)`** |
+   | `8845hs` (isolated, NOT in main table) | 20 | `+4.42% [-1.68%, +10.01%] (12/20)` | `-7.26% [-14.22%, +2.82%] (6/20)` | `-1.56% [-5.11%, -0.27%] (5/20)` |
+
+   * Pooled `n=60` `p95`: `-2.84% [-6.54%, +1.55%] (26/60)`; `p99`: `-1.07% [-5.91%, +8.79%] (30/60)`; `rss`: `+0.12% [-0.51%, +0.59%] (31/60)`.
+   * In `w15_3` 3-way bisect (`v0158` / `v01510` / `pr16`), `v01510 vs v0158` showed only `ru_nivcsw +14.83% [+5.62%, +26.61%]` (all throughput/latency/CPU CIs crossed zero), and `pr16 vs v01510` had zero non-zero CIs. On the quietest `max_cb < 3%` subset (`n=8`, `max_cb=0.99%`), medians are nearly identical: `v0158 165,194.7 / 825.0 us`, `v01510 166,681.9 / 841.0 us`, `pr16 166,044.6 / 808.5 us`. The same filter on `w15_2` keeps 19 of its 20 pairs, and `p50` is still `+22.46% [+6.32%, +34.10%] (14/19)`, so background load does not explain that run.
+   * On `kv_cluster/normal`, `w15_2` (`n=20`) `-4.37%`, `w15_2b` (`n=20`) `-0.81%`, merged `n=40` `-2.87% [-9.89%, +2.49%]` (clean `cb<2% & ca<5%` `24/40`: `-5.15% [-11.04%, +0.17%]`); isolated `8845hs` `n=20`: `-4.45% [-11.23%, +0.67%]`.
+
+3. **`raft_log/oversub4c` — remaining gap vs `all_pion` + 3-way bisect & pooled `n=50`:**
+   * Vs `all_pion` (`n=30`): `ops_per_s` **`-14.00% [-20.34%, -10.69%] (3/30)`**, `p95` **`+65.78%`**, `p99` **`+19.70%`**, `cpu_s` **`-12.05%`**. The cause is not settled. Thread count is one likely factor: the leader runs 3 `aio` threads against 6 hand-written ones, and upstream measured that the hand-written service also takes 23 to 25% fewer entries with three threads. It does not explain the gap alone: on the daily-board host (Ryzen 7 PRO 8845HS, same kernel `6.12.122`, same harness binary, same 3-core leader) two 20-round A/B sets show no throughput difference, `aio c9de3003` `-2.28% [-8.46%, +4.95%]` (9/20) and `aio b344d375` `-3.55% [-14.94%, +2.90%]` (8/20); raw rows in the `ab_daily_2027-01-01` and `ab_daily_2027-01-02` files of `docs/raw/`. So `-14.00%` holds for the `7745hx` host. Single-variable application changes (Waves 5–14) did not close it there. Upstream measured and dropped a 0.3 ms time slice in x86-64 KVM VMs on Linux `7.3.11` (`2027-01-01`).
+   * In `w15_3` 3-way bisect (`n=20`), `v01510 vs v0158` and `pr16 vs v01510` were all non-significant; `pr16 vs v0158` showed `p95 -3.65% [-11.01%, +19.97%]` and `cpu -1.82% [-3.97%, -0.59%]`.
+   * **Pooled `7745hx` `n=50` (`pr16` vs `v0158`):** `ops_per_s` **`+1.07% [-2.80%, +3.61%] (26/50)`**, `p50` **`-2.64% [-7.34%, +3.82%] (22/50)`**, `p95` **`+8.26% [-2.98%, +22.15%] (29/50)`**, `p99` **`+2.09% [-1.65%, +6.52%] (30/50)`**, `cpu_s` **`-0.99% [-2.39%, +1.73%] (22/50)`**, `rss` **`+0.16% [-0.02%, +0.36%] (29/50)`** — every metric crosses zero.
+
+4. **Runs not archived here:** the raw rows of Waves 8–14 are not in `docs/raw/`. One of them disagrees with the table above. Wave 9 compared `aio v0.15.10` (part of this bump) with `v0.15.8` on `gateway_mesh_hol/normal` (`n=80`): `qps` `-3.60% [-7.79%, -1.07%]` (28/80), `heavy_p50` `+4.18% [+1.11%, +6.25%]` (54/80), `cpu_s` `+3.13% [+1.72%, +4.83%]` (60/80). Two later runs did not show it: Wave 14 (same two versions, `n=30`) `qps` `+6.11% [-1.03%, +12.71%]`, and Wave 15 (`pr16` vs `v0158`, `n=40`) `qps` `+3.41% [-1.15%, +8.86%]`, `cpu_s` `-1.09% [-3.93%, +0.64%]`.
+
+---
+
 # Wave 6 + Wave 7 (`aio v0.15.8` `c9de3003` closure + P2-1/P2-2/P2-3/P2-4 — PR #15)
 
 **2027-01-01 · `pion-native` `c9de300387720a6e0b1141eb1e194ee1b63b5830` (`aio v0.15.8`, includes merged `AFK-surf/pion-native#1023`; `runtime_code_changed: false` vs `869ae6bf`) · `pionc 0.4.2` (`052cf6d59dfa2d7e75afd29a7776168c477fe9b7`, `compiler_id=v1:7fb4c433f6ce3c077ebd50c8121ab7f2386ca68acb1b0ce77e6cfdd3913998cc:df1d1edb8360bff9f8d5d16de21612ecd592ecb061ce1dbc31e66c4e334d00bb`, `qbe_src_id=deba96224e0f0ba0a12b4eda81f8d17a0973772969f15a5c87644d7f8d5bb4bd`) · Linux 6.12 x86_64.**
