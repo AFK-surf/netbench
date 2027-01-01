@@ -2198,6 +2198,10 @@ def verify_no_reply_coalescing():
                 )
             elif re.search(r"\b(?:while|for)\b", loop_body[idxs[0]:idxs[-1]]):
                 hits.append("raft_log: follower_writer must not nest a loop around drain_frame_batch")
+            elif not re.match(r"\s*o\.reset\(\)", loop_body) or not re.search(
+                r"if o\.len == 0 \{ break \}\s*if !o\.flush_try\(io, conn\)", loop_body
+            ):
+                hits.append("raft_log: follower_writer must reset unconditionally and flush right after each drained batch")
     if hits:
         raise AssertionError(f"disallowed reply/ACK coalescing or batching patterns found: {', '.join(hits)}")
     print("pion_aio static V9 fairness guard OK (4 packages clean, raft ACK direct on_ack, raft writer 64-frame cap)")
@@ -2319,7 +2323,7 @@ def verify_pion_unit_tests():
             "kv_cluster",
             ROOT / "impl/pion_aio/kv_cluster",
             [
-                "shutdown_shards_bounded falls back to caller under low tasks and stays timer-bounded",
+                "shutdown_shards_bounded runs under low tasks and stays timer-bounded",
                 "shutdown_shards_bounded sends Q to all shards before waiting under low tasks",
                 "shutdown_shards_bounded returns false immediately when timer start fails",
             ],

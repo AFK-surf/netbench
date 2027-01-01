@@ -101,19 +101,19 @@ fn run_shutdown_case(w : World, tasks : Int, silent_mask : Int, timeout_ms : Int
   (ok, elapsed_ms, q0.load(), q1.load(), q2.load())
 }
 
-test "shutdown_shards_bounded falls back to caller under low tasks and stays timer-bounded" (w : World) {
+test "shutdown_shards_bounded runs under low tasks and stays timer-bounded" (w : World) {
   // 3 dial readers + 3 mock servers = 6 occupied slots.
-  // tasks=7 leaves only 1 slot (taken by timer) so all 3 shards hit NoConcurrency and run in fallback.
+  // tasks=7 leaves only 1 slot (taken by timer); concurrent reserve+send still delivers Q to all 3 shards.
   let (ok_all, ms_all, qa0, qa1, qa2) = run_shutdown_case(w, 7, 0, 2000L)
-  if !ok_all { panic("expected healthy fallback shutdown to return true") }
-  if qa0 != 1 || qa1 != 1 || qa2 != 1 { panic("expected all 3 healthy shards to receive Q via fallback") }
-  if ms_all >= 1000L { panic("expected healthy fallback shutdown to finish fast (<1000ms)") }
+  if !ok_all { panic("expected healthy low-tasks shutdown to return true") }
+  if qa0 != 1 || qa1 != 1 || qa2 != 1 { panic("expected all 3 healthy shards to receive Q under low tasks") }
+  if ms_all >= 1000L { panic("expected healthy low-tasks shutdown to finish fast (<1000ms)") }
 
-  // tasks=8 leaves 2 slots (timer + 1 shard fiber); silent shard 2 runs in fallback and must be aborted by timer.
+  // tasks=8 leaves 2 slots (timer + 1 shard); silent shard 2 must still be aborted by timer.
   let (ok_sil, ms_sil, qs0, qs1, qs2) = run_shutdown_case(w, 8, 4, 500L)
-  if ok_sil { panic("expected silent-shard fallback shutdown to return false") }
+  if ok_sil { panic("expected silent-shard low-tasks shutdown to return false") }
   if qs0 != 1 || qs1 != 1 || qs2 != 1 { panic("expected all 3 shards to receive Q before timeout") }
-  if ms_sil < 400L || ms_sil >= 1500L { panic("expected silent-shard fallback shutdown bounded by ~500ms timer") }
+  if ms_sil < 400L || ms_sil >= 1500L { panic("expected silent-shard low-tasks shutdown bounded by ~500ms timer") }
 }
 
 test "shutdown_shards_bounded sends Q to all shards before waiting under low tasks" (w : World) {
