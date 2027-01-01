@@ -63,10 +63,12 @@ AIO_REV_9728 = "9728de52fd70d43db4e7bd1c1f24643a792bcb82"
 AIO_REV_5299 = "5299ae3233c00f5b2b4256cbf2cbf22cdb0e6c24"
 AIO_REV_2C44 = "2c446ac5fa198d68ade2ddc1208d700e8de49dc1"
 AIO_REV_B344 = "b344d3751f278a3714c8cdda4a95ba3de398b272"
+AIO_REV_C9DE = "c9de300387720a6e0b1141eb1e194ee1b63b5830"
 KNOWN_AIO_REV_PAIRS = frozenset({
     (AIO_REV_9728, AIO_REV_5299),
     (AIO_REV_5299, AIO_REV_2C44),
     (AIO_REV_2C44, AIO_REV_B344),
+    (AIO_REV_B344, AIO_REV_C9DE),
 })
 EXPECTED_RAFT_FULL_IDX = 55000
 EXPECTED_PUBSUB_FULL_DELIVERED = 360000
@@ -926,22 +928,22 @@ def summarize_and_validate(jsonl_path: Path, max_cpu_before: float = 15.0) -> No
                         elif nname.startswith("backend"):
                             if flds.get("mode") != "pool" or flds.get("io_cores") != "1" or flds.get("compute_workers") != str(wpn) or fds != 1:
                                 raise ValueError(f"row {i} ({key}): aio 2c446ac5 {nname} must run mode=pool with 1 io_uring fd")
-                elif aio_rev == AIO_REV_B344:
+                elif aio_rev in (AIO_REV_B344, AIO_REV_C9DE):
                     if sc == "kv_cluster":
                         if flds.get("lanes") != str(wpn) or flds.get("cores") != str(wpn) or fds != wpn:
-                            raise ValueError(f"row {i} ({key}): Wave 3 kv_cluster {nname} must run lanes={wpn} cores={wpn} with {wpn} io_uring fds")
+                            raise ValueError(f"row {i} ({key}): aio {aio_rev[:8]} kv_cluster {nname} must run lanes={wpn} cores={wpn} with {wpn} io_uring fds")
                     if sc == "raft_log":
                         if nname.startswith("follower") and (flds.get("cores") != "1" or fds != 1):
-                            raise ValueError(f"row {i} ({key}): Wave 3 follower {nname} must run cores=1 with 1 io_uring fd")
+                            raise ValueError(f"row {i} ({key}): aio {aio_rev[:8]} follower {nname} must run cores=1 with 1 io_uring fd")
                         if nname == "leader" and ("lanes" in flds or flds.get("cores") != str(min(wpn, 3))):
-                            raise ValueError(f"row {i} ({key}): Wave 3 raft_log leader must run cores={min(wpn, 3)} without lanes=")
+                            raise ValueError(f"row {i} ({key}): aio {aio_rev[:8]} raft_log leader must run cores={min(wpn, 3)} without lanes=")
                     if sc in ("gateway_mesh", "gateway_mesh_hol"):
                         if nname in ("auth", "gateway"):
                             if flds.get("lanes") != str(wpn) or flds.get("cores") != str(wpn) or fds != wpn:
-                                raise ValueError(f"row {i} ({key}): Wave 3 {nname} must run lanes={wpn} with {wpn} io_uring fds")
+                                raise ValueError(f"row {i} ({key}): aio {aio_rev[:8]} {nname} must run lanes={wpn} with {wpn} io_uring fds")
                         elif nname.startswith("backend"):
                             if flds.get("mode") != "pool" or flds.get("io_cores") != "1" or flds.get("compute_workers") != str(wpn) or fds != 1:
-                                raise ValueError(f"row {i} ({key}): Wave 3 {nname} must run mode=pool with 1 io_uring fd")
+                                raise ValueError(f"row {i} ({key}): aio {aio_rev[:8]} {nname} must run mode=pool with 1 io_uring fd")
                 total_aio_nodes += 1
             if type(r.get("io_uring_fds")) is not int or r.get("io_uring_fds") != node_min_rings:
                 raise ValueError(f"row {i} ({key}): row io_uring_fds={r.get('io_uring_fds')!r} != node min {node_min_rings}")

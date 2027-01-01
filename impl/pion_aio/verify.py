@@ -2179,6 +2179,25 @@ def verify_no_reply_coalescing():
             hits.append("raft_log: follower_writer must call drain_frame_batch(c, fid, ...) exactly once")
         if re.search(r"\.min\s*\(\s*8192\s*\)", fw_nc):
             hits.append("raft_log: follower_writer contains forbidden 8192-byte truncation")
+        m_loop = re.search(r"\bwhile\s+true\s*\{(.*?)\n    \}", fw_nc, re.S)
+        if not m_loop or fw_nc.count("while true") != 1:
+            hits.append("raft_log: follower_writer missing single `while true { ... }` flush loop")
+        else:
+            loop_body = m_loop.group(1)
+            seq = (
+                "o.reset()",
+                "drain_frame_batch(",
+                "if o.len == 0 { break }",
+                "if !o.flush_try(io, conn)",
+            )
+            idxs = [loop_body.find(tok) for tok in seq]
+            if any(i < 0 for i in idxs) or idxs != sorted(idxs):
+                hits.append(
+                    "raft_log: follower_writer flush loop must order "
+                    "o.reset() -> drain_frame_batch( -> if o.len == 0 { break } -> if !o.flush_try(io, conn)"
+                )
+            elif re.search(r"\b(?:while|for)\b", loop_body[idxs[0]:idxs[-1]]):
+                hits.append("raft_log: follower_writer must not nest a loop around drain_frame_batch")
     if hits:
         raise AssertionError(f"disallowed reply/ACK coalescing or batching patterns found: {', '.join(hits)}")
     print("pion_aio static V9 fairness guard OK (4 packages clean, raft ACK direct on_ack, raft writer 64-frame cap)")
@@ -2301,6 +2320,7 @@ def verify_pion_unit_tests():
             ROOT / "impl/pion_aio/kv_cluster",
             [
                 "shutdown_shards_bounded falls back to caller under low tasks and stays timer-bounded",
+                "shutdown_shards_bounded sends Q to all shards before waiting under low tasks",
                 "shutdown_shards_bounded returns false immediately when timer start fails",
             ],
         ),

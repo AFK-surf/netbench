@@ -1,0 +1,216 @@
+{
+  "pionc_version": "pionc 0.4.2 (amd64_sysv, abi pionc-v0.54, self-hosted) git_rev=052cf6d59dfa2d7e75afd29a7776168c477fe9b7 compiler_id=v1:7fb4c433f6ce3c077ebd50c8121ab7f2386ca68acb1b0ce77e6cfdd3913998cc:df1d1edb8360bff9f8d5d16de21612ecd592ecb061ce1dbc31e66c4e334d00bb qbe_src_id=deba96224e0f0ba0a12b4eda81f8d17a0973772969f15a5c87644d7f8d5bb4bd",
+  "netbench_rev": "c869c11317625fc18a2fbc43737efa8132ede31e",
+  "aio_base_rev": "b344d3751f278a3714c8cdda4a95ba3de398b272",
+  "aio_v0158_rev": "c9de300387720a6e0b1141eb1e194ee1b63b5830",
+  "binaries": {
+    "pion": {
+      "kv_cluster": {
+        "binary": "w7_bins/pion/kv_cluster",
+        "stripped": "w7_bins/pion/kv_cluster.stripped",
+        "bytes": 82408,
+        "stripped_bytes": 69552,
+        "sha256": "8d89e4170ae040e933668fb57b010ff5dfff2956b2c45c1643e859496e1b031d",
+        "stripped_sha256": "447d464902c1555b87c0c44a4dce84215cfa14d7e8cde38119de901057c6bc70",
+        "reused_from": "netbench_w6/impl/pion/bin/kv_cluster"
+      },
+      "pubsub_mesh": {
+        "binary": "w7_bins/pion/pubsub_mesh",
+        "stripped": "w7_bins/pion/pubsub_mesh.stripped",
+        "bytes": 77440,
+        "stripped_bytes": 65480,
+        "sha256": "e941520a64241e00457f314e05686b3b07e5a728d04e2f5b2ad33d3872ad50e0",
+        "stripped_sha256": "5f807adb24316291b3cc4d472ebd06138b4dd4df22b3e5469a5397870b0894b6",
+        "reused_from": "netbench_w6/impl/pion/bin/pubsub_mesh"
+      },
+      "raft_log": {
+        "binary": "w7_bins/pion/raft_log",
+        "stripped": "w7_bins/pion/raft_log.stripped",
+        "bytes": 77904,
+        "stripped_bytes": 65472,
+        "sha256": "93f24f17094d67a905e7b63dcec182fee6c23a95a212e76215b59447a4b82fdc",
+        "stripped_sha256": "6dbf1b936911a080b4dddf0a912a6883b3cec1705d1e88d7593a78b6bdc358ff",
+        "reused_from": "netbench_w6/impl/pion/bin/raft_log"
+      },
+      "gateway_mesh": {
+        "binary": "w7_bins/pion/gateway_mesh",
+        "stripped": "w7_bins/pion/gateway_mesh.stripped",
+        "bytes": 107080,
+        "stripped_bytes": 90376,
+        "sha256": "4f65d3b8555d7d59dd09fb447d40cfb58bc6d3672a4edd4d0d212a68a997c068",
+        "stripped_sha256": "3d2be8dc0c63338f7657ec2b0870ce780ba0071b07b19a47465e1a568d4e51ca",
+        "reused_from": "netbench_w6/impl/pion/bin/gateway_mesh"
+      }
+    },
+    "base": {
+      "kv_cluster": {
+        "binary": "w7_bins/base/kv_cluster",
+        "stripped": "w7_bins/base/kv_cluster.stripped",
+        "bytes": 287968,
+        "stripped_bytes": 251008,
+        "sha256": "3944260b2ef195e819a077111e7127a024dcb1b59d726058ccf82af111b83e6c",
+        "stripped_sha256": "9e61ed0cbef3675f611ba91b35e9ff64785aac71e9ad54f57830c7a5b2770ca2",
+        "reused_from": "netbench_c/impl/pion_aio/bin/kv_cluster"
+      },
+      "pubsub_mesh": {
+        "binary": "w7_bins/base/pubsub_mesh",
+        "stripped": "w7_bins/base/pubsub_mesh.stripped",
+        "bytes": 283368,
+        "stripped_bytes": 246816,
+        "sha256": "d660c1baf7093369f7820276a040fb8bda54dac57fa5823d69eb7a2bc4f5979b",
+        "stripped_sha256": "719f9fda84044afac63838473187b48e2ac83bcb34171bbb7ce3890300107f36",
+        "reused_from": "netbench_c/impl/pion_aio/bin/pubsub_mesh"
+      },
+      "raft_log": {
+        "binary": "w7_bins/base/raft_log",
+        "stripped": "w7_bins/base/raft_log.stripped",
+        "bytes": 287072,
+        "stripped_bytes": 250936,
+        "sha256": "238b72fd1fa12bff2dceffa5c50bdb7a7b23121dde385175d0b271efa3053a6d",
+        "stripped_sha256": "7173e4740f278af8ef7cf3fe9567f649759ed3ca13292a2503a9d6fd325f6626",
+        "reused_from": "netbench_c/impl/pion_aio/bin/raft_log"
+      },
+      "gateway_mesh": {
+        "binary": "w7_bins/base/gateway_mesh",
+        "stripped": "w7_bins/base/gateway_mesh.stripped",
+        "bytes": 317808,
+        "stripped_bytes": 275824,
+        "sha256": "d5e1b22af162e8b630daacdbac3098a53b9445c3917edf7220ee6cd97a4350ac",
+        "stripped_sha256": "0c2146abf0e7d8b82f5c54ec00203c15137ef4cfbc8bcf8524c67c3030d81491",
+        "reused_from": "netbench_c/impl/pion_aio/bin/gateway_mesh"
+      }
+    },
+    "v0158": {
+      "kv_cluster": {
+        "binary": "w7_bins/v0158/kv_cluster",
+        "stripped": "w7_bins/v0158/kv_cluster.stripped",
+        "bytes": 287968,
+        "stripped_bytes": 251008,
+        "sha256": "e01237c391c09ce79e8f40ee7d93e40046aaa43c24d8c707d36491b06b5d6dbc",
+        "stripped_sha256": "5239ecdfed9b4d86605b46af95f70c7a28138df898e5d7209bfb69dc517fcb92",
+        "build_ms": 16.7
+      },
+      "pubsub_mesh": {
+        "binary": "w7_bins/v0158/pubsub_mesh",
+        "stripped": "w7_bins/v0158/pubsub_mesh.stripped",
+        "bytes": 283368,
+        "stripped_bytes": 246816,
+        "sha256": "6f795ed3a372e6cd292850c29dd6da69cbb19cb96d77d6757a307b4a968bdd4c",
+        "stripped_sha256": "c5b57ffeef90161c82d7ef1d7e5a8fb64664403fe9f620aae5841e5d170d9ca2",
+        "build_ms": 35.7
+      },
+      "raft_log": {
+        "binary": "w7_bins/v0158/raft_log",
+        "stripped": "w7_bins/v0158/raft_log.stripped",
+        "bytes": 287072,
+        "stripped_bytes": 250936,
+        "sha256": "145af82ea4591c631fe079193873f9125bcba46c7f8851be0ae1fe4dee07be97",
+        "stripped_sha256": "5dbe9934a2fae2a5db6b762e6c3f791b61978de7b9a17fe8c2a8f38406bdbe95",
+        "build_ms": 16.6
+      },
+      "gateway_mesh": {
+        "binary": "w7_bins/v0158/gateway_mesh",
+        "stripped": "w7_bins/v0158/gateway_mesh.stripped",
+        "bytes": 321904,
+        "stripped_bytes": 279920,
+        "sha256": "89dccec0a918cd2a1b3110d03f936e31302c77e775603a631c0825c0c257a093",
+        "stripped_sha256": "076a84727b62a8bb36446986fde294758ae56226ccab77b58319aa1532373752",
+        "build_ms": 59.7
+      }
+    },
+    "gw_auth_c4": {
+      "gateway_mesh": {
+        "binary": "w7_bins/gw_auth_c4/gateway_mesh",
+        "stripped": "w7_bins/gw_auth_c4/gateway_mesh.stripped",
+        "bytes": 322104,
+        "stripped_bytes": 279920,
+        "sha256": "fa56fad65b3b7ce1ee1cfd657dd14710198123c1b52a674197f4f25b92af574f",
+        "stripped_sha256": "caa4c80c9cbc9118b26107c7f1cfc6d06d5a5b3dabc690fc1e33fda5eedebf20",
+        "reused_from": "w6_bins/gw/gw_auth_c4/gateway_mesh"
+      }
+    },
+    "pubsub_both_try": {
+      "pubsub_mesh": {
+        "binary": "w7_bins/pubsub_both_try/pubsub_mesh",
+        "stripped": "w7_bins/pubsub_both_try/pubsub_mesh.stripped",
+        "bytes": 283368,
+        "stripped_bytes": 246816,
+        "sha256": "484ee6ceab016b3b7934bd80cfc1d4936980d13e32c328c8325526a874eba91f",
+        "stripped_sha256": "4bda688b7c836adcd8c1b729e6dea89ab8fb6a6ce7580ab64ba9f9923079016b",
+        "build_ms": 3861.3
+      }
+    }
+  },
+  "tests": {
+    "v0158": {
+      "kv_cluster": {
+        "ok": true,
+        "total": 2,
+        "passed": 2,
+        "failed": 0,
+        "deps_skipped": 1,
+        "packages": [
+          "kv_cluster"
+        ],
+        "tests": [
+          {
+            "pkg": "kv_cluster",
+            "name": "shutdown_shards_bounded falls back to caller under low tasks and stays timer-bounded",
+            "ok": true
+          },
+          {
+            "pkg": "kv_cluster",
+            "name": "shutdown_shards_bounded returns false immediately when timer start fails",
+            "ok": true
+          }
+        ]
+      },
+      "raft_log": {
+        "ok": true,
+        "total": 2,
+        "passed": 2,
+        "failed": 0,
+        "deps_skipped": 1,
+        "packages": [
+          "raft_log"
+        ],
+        "tests": [
+          {
+            "pkg": "raft_log",
+            "name": "FrameChunk 129x9000B dequeues 64/64/1 with 19-chunk compaction",
+            "ok": true
+          },
+          {
+            "pkg": "raft_log",
+            "name": "FrameChunk empty reuse and oversized chunk release to 16 KiB",
+            "ok": true
+          }
+        ]
+      }
+    }
+  },
+  "runtime_diff_869ae6bf_to_c9de3003": {
+    "files": [
+      "packages/aio/AGENTS.md",
+      "packages/aio/README.md",
+      "packages/aio/README.zh.md",
+      "packages/aio/changes/crowd-beside-a-lock.md",
+      "packages/aio/changes/even-sooner.md",
+      "packages/aio/changes/one-core-long-turns.md",
+      "packages/aio/changes/owed-forever.md",
+      "packages/aio/changes/refused-once.md",
+      "packages/aio/changes/shut-amid.md",
+      "packages/aio/native/pion_aio_fork_test.h",
+      "packages/aio/native/pion_aio_test.c",
+      "packages/aio/pion.toml"
+    ],
+    "stat": "packages/aio/AGENTS.md                      |  2 +-\n packages/aio/README.md                      |  6 +++\n packages/aio/README.zh.md                   |  6 +++\n packages/aio/changes/crowd-beside-a-lock.md |  2 -\n packages/aio/changes/even-sooner.md         |  2 -\n packages/aio/changes/one-core-long-turns.md |  2 -\n packages/aio/changes/owed-forever.md        |  2 -\n packages/aio/changes/refused-once.md        |  2 -\n packages/aio/changes/shut-amid.md           |  2 -\n packages/aio/native/pion_aio_fork_test.h    |  5 +-\n packages/aio/native/pion_aio_test.c         | 72 +++++++++++++++++++++++------\n packages/aio/pion.toml                      |  2 +-\n 12 files changed, 76 insertions(+), 29 deletions(-)",
+    "runtime_code_changed": false
+  },
+  "v0158_locks_contain_rev": {
+    "kv_cluster": true,
+    "pubsub_mesh": true,
+    "raft_log": true,
+    "gateway_mesh": true
+  }
+}
