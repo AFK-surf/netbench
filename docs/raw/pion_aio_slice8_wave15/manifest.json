@@ -1,0 +1,762 @@
+{
+  "platform": "Linux x86_64 (16T)",
+  "pionc_version": "pionc 0.4.2 (amd64_sysv, abi pionc-v0.54, self-hosted) git_rev=052cf6d59dfa2d7e75afd29a7776168c477fe9b7 compiler_id=v1:7fb4c433f6ce3c077ebd50c8121ab7f2386ca68acb1b0ce77e6cfdd3913998cc:df1d1edb8360bff9f8d5d16de21612ecd592ecb061ce1dbc31e66c4e334d00bb qbe_src_id=deba96224e0f0ba0a12b4eda81f8d17a0973772969f15a5c87644d7f8d5bb4bd",
+  "ld_version": "GNU ld (GNU Binutils for Debian) 2.44",
+  "netbench_rev": "66106b51b9b32d9b663ca2366503bb55feb7d69f",
+  "pr16_branch": "perf/pion-aio-f267459a-gw-try",
+  "v0158_aio_rev": "c9de300387720a6e0b1141eb1e194ee1b63b5830",
+  "pr16_aio_rev": "f267459a8c0614c51eed29349f9b62ad76a40afb",
+  "aio_commits_v0158_to_pr16": [
+    "f267459 perf(aio): wake waiting OS threads in parallel via 1-byte leaky bucket (#1060)",
+    "bef49de release: aio v0.15.11 (#1063)",
+    "f6a7e9f test(aio): a task of the tests no longer crashes on Linux arm64 where it went to another thread (#1062)",
+    "abc079c fix(aio): the close of a batch whose ring failed takes back what it had under way (#1056)",
+    "446a9e2 docs(ffmpeg): check release build inputs before merge instead of 2-hour freeze",
+    "8df9b0a docs(aio): what an `Io` for each thread gives against servers by hand",
+    "8d13cb5 test(aio): count every task, tell every failed round, and say what the tables rest on",
+    "d8c91a1 release(ffmpeg_web): v0.3.19",
+    "8d4e1d5 release: ffmpeg v0.41.8",
+    "72419df fix(ffmpeg/web): check behind before isBlack in keepsPixels for blur-only crops",
+    "0158f0a fix(ffmpeg/web): tighten keepsPixels for mixed/zoom exports, normalize overlay edge alpha, and align overlayCanvas downscaling",
+    "b52678f fix(ffmpeg/web): address GPU export review findings (chroma wrap, OOM check, sub-pixel overlays, keepsPixels, 10-bit sw fallback)",
+    "a12b1c5 perf(ffmpeg/web): GPU-accelerate re-encode exports via WebGL2 I420 double-PBO pipeline",
+    "fd91062 fix(ffmpeg): skip pre-start_time TS tail PTS, measure IDR DTS shift, and tighten tests",
+    "c117228 fix(ffmpeg): harden fast MPEG-TS probe, SEI HLG, reorder DTS shift, and tail-scan tests",
+    "caca769 perf(ffmpeg): speed up high-bitrate MPEG-TS open and lossless copy",
+    "3baa327 docs(aio): why the replicated log falls behind beside programs that compute",
+    "8d0ebd8 refactor(aio): what only the tests have stands in files of its own",
+    "3f4708e release: aio v0.15.10",
+    "5c7ebf2 docs(aio): the services of netbench beside programs that compute",
+    "cf17f2c docs(aio): the tables measured anew for 0.15.10, and against servers written by hand",
+    "1df65c2 fix(aio): a task with no room for its wait looks at its batch each millisecond",
+    "e6f01b3 fix(aio): nobody waits for seconds any more beside a busy Mutex or Channel",
+    "0dbc7b9 perf(aio): let multi-core io_uring Fibers use takes_at_once and per-ring FIFO",
+    "c733aba release: aio v0.15.9",
+    "ee6570f fix(seep): share origin family preferences and reuse blind worker connections (#1044)",
+    "5447b8d fix(seep_runtime): record the last attempted HTTP dial address (#1041)",
+    "c931ef2 fix(seep_runtime): fall back across validated HTTP addresses (#1040)",
+    "17f6c73 docs(aio): what differs between `Auto` and `Fibers` by name, and what is no promise",
+    "03a429a fix(aio): a group that cannot be opened is none, not the one around it",
+    "70bf337 release(ffmpeg_web): v0.3.18",
+    "a36d3d3 release: ffmpeg v0.41.7",
+    "9c6d180 test(aio): the models, and the look through the machine code, run for each change to `native/`",
+    "15fbbba fix(aio): the child of a fork closes a ring that another thread had in hand",
+    "e81e772 test(aio): tests for five faults that nothing saw",
+    "b12bc31 fix(aio): behind a sleep, too, whoever gives its turn waits for one and not for all",
+    "aa5a999 test(aio): two tests no longer wait for what need not come",
+    "30766cb test(aio): what the library measures of turns goes by the clock of the tests",
+    "9b9bf1f fix(aio): whoever gives its turn waits for the first that was woken, not for all"
+  ],
+  "gateway_mesh_diff": "diff --git a/impl/pion_aio/gateway_mesh/src/main.pion b/impl/pion_aio/gateway_mesh/src/main.pion\nindex 5ba5e43..db46d44 100644\n--- a/impl/pion_aio/gateway_mesh/src/main.pion\n+++ b/impl/pion_aio/gateway_mesh/src/main.pion\n@@ -115,7 +115,7 @@ fn backend_pool_writer(io : aio::Io, l : aio::Listener, c : aio::Conn, done_ch :\n     if item.kind == 0 {\n       write_wok(o, item)\n       completed = completed + 1L\n-      if !o.flush(io, c) {\n+      if !o.flush_try(io, c) {\n         io.close(c)\n         done_ch.close()\n         return\n@@ -171,7 +171,12 @@ fn backend_pool_conn(io : aio::Io, l : aio::Listener, c : aio::Conn, work_ch : C\n       let seed = match wire::parse_i64(r.buf, s3 + 1, s4) { Some(v) => v; None => break }\n       let iters = match wire::parse_i64(r.buf, s4 + 1, r.hi) { Some(v) => v; None => break }\n       // Blindly enqueue every WORK request (regardless of kind/iters) onto the shared pool.\n-      if !(io.put(work_ch, WorkJob::{ seed: seed, iters: iters, id_raw: id_raw, done_ch: done_ch }) is Ok(true)) {\n+      let job = WorkJob::{ seed: seed, iters: iters, id_raw: id_raw, done_ch: done_ch }\n+      let sent = match work_ch.try_send(job) {\n+        Ok(ok) => ok\n+        Err(_) => io.put(work_ch, job) is Ok(true)\n+      }\n+      if !sent {\n         done_ch.close()\n         return Ok(())\n       }\n",
+  "git_diff_stat": "impl/pion_aio/gateway_mesh/pion.lock     | 4 ++--\n impl/pion_aio/gateway_mesh/pion.toml     | 2 +-\n impl/pion_aio/gateway_mesh/src/main.pion | 9 +++++++--\n impl/pion_aio/kv_cluster/pion.lock       | 4 ++--\n impl/pion_aio/kv_cluster/pion.toml       | 2 +-\n impl/pion_aio/pubsub_mesh/pion.lock      | 4 ++--\n impl/pion_aio/pubsub_mesh/pion.toml      | 2 +-\n impl/pion_aio/raft_log/pion.lock         | 4 ++--\n impl/pion_aio/raft_log/pion.toml         | 2 +-\n impl/pion_aio/wire/pion.lock             | 4 ++--\n impl/pion_aio/wire/pion.toml             | 2 +-\n 11 files changed, 22 insertions(+), 17 deletions(-)",
+  "git_status": "## perf/pion-aio-f267459a-gw-try\n M impl/pion_aio/gateway_mesh/pion.lock\n M impl/pion_aio/gateway_mesh/pion.toml\n M impl/pion_aio/gateway_mesh/src/main.pion\n M impl/pion_aio/kv_cluster/pion.lock\n M impl/pion_aio/kv_cluster/pion.toml\n M impl/pion_aio/pubsub_mesh/pion.lock\n M impl/pion_aio/pubsub_mesh/pion.toml\n M impl/pion_aio/raft_log/pion.lock\n M impl/pion_aio/raft_log/pion.toml\n M impl/pion_aio/wire/pion.lock\n M impl/pion_aio/wire/pion.toml\n?? impl/pion/bin",
+  "locks": {
+    "wire": {
+      "exists": true,
+      "has_pr16_rev": true,
+      "has_old_v0158": false,
+      "has_old_v01510": false
+    },
+    "kv_cluster": {
+      "exists": true,
+      "has_pr16_rev": true,
+      "has_old_v0158": false,
+      "has_old_v01510": false
+    },
+    "pubsub_mesh": {
+      "exists": true,
+      "has_pr16_rev": true,
+      "has_old_v0158": false,
+      "has_old_v01510": false
+    },
+    "raft_log": {
+      "exists": true,
+      "has_pr16_rev": true,
+      "has_old_v0158": false,
+      "has_old_v01510": false
+    },
+    "gateway_mesh": {
+      "exists": true,
+      "has_pr16_rev": true,
+      "has_old_v0158": false,
+      "has_old_v01510": false
+    }
+  },
+  "baselines": {
+    "pion": {
+      "gateway_mesh": {
+        "app": "gateway_mesh",
+        "binary": "work/w9_bins/pion/gateway_mesh",
+        "stripped": "work/w9_bins/pion/gateway_mesh.stripped",
+        "bytes": 107080,
+        "stripped_bytes": 90376,
+        "sha256": "4f65d3b8555d7d59dd09fb447d40cfb58bc6d3672a4edd4d0d212a68a997c068",
+        "stripped_sha256": "3d2be8dc0c63338f7657ec2b0870ce780ba0071b07b19a47465e1a568d4e51ca"
+      },
+      "raft_log": {
+        "app": "raft_log",
+        "binary": "work/w9_bins/pion/raft_log",
+        "stripped": "work/w9_bins/pion/raft_log.stripped",
+        "bytes": 77904,
+        "stripped_bytes": 65472,
+        "sha256": "93f24f17094d67a905e7b63dcec182fee6c23a95a212e76215b59447a4b82fdc",
+        "stripped_sha256": "6dbf1b936911a080b4dddf0a912a6883b3cec1705d1e88d7593a78b6bdc358ff"
+      },
+      "pubsub_mesh": {
+        "app": "pubsub_mesh",
+        "binary": "work/w9_bins/pion/pubsub_mesh",
+        "stripped": "work/w9_bins/pion/pubsub_mesh.stripped",
+        "bytes": 77440,
+        "stripped_bytes": 65480,
+        "sha256": "e941520a64241e00457f314e05686b3b07e5a728d04e2f5b2ad33d3872ad50e0",
+        "stripped_sha256": "5f807adb24316291b3cc4d472ebd06138b4dd4df22b3e5469a5397870b0894b6"
+      },
+      "kv_cluster": {
+        "app": "kv_cluster",
+        "binary": "work/w9_bins/pion/kv_cluster",
+        "stripped": "work/w9_bins/pion/kv_cluster.stripped",
+        "bytes": 82408,
+        "stripped_bytes": 69552,
+        "sha256": "8d89e4170ae040e933668fb57b010ff5dfff2956b2c45c1643e859496e1b031d",
+        "stripped_sha256": "447d464902c1555b87c0c44a4dce84215cfa14d7e8cde38119de901057c6bc70"
+      }
+    },
+    "v0158": {
+      "gateway_mesh": {
+        "app": "gateway_mesh",
+        "binary": "work/w9_bins/v0158/gateway_mesh",
+        "stripped": "work/w9_bins/v0158/gateway_mesh.stripped",
+        "bytes": 321904,
+        "stripped_bytes": 279920,
+        "sha256": "89dccec0a918cd2a1b3110d03f936e31302c77e775603a631c0825c0c257a093",
+        "stripped_sha256": "076a84727b62a8bb36446986fde294758ae56226ccab77b58319aa1532373752",
+        "pion_prov": {
+          "present": true,
+          "bytes": 1513,
+          "aio_revs": [
+            "c9de300387720a6e0b1141eb1e194ee1b63b5830"
+          ],
+          "aio_source_kinds": [
+            "git"
+          ],
+          "all_revs": [
+            "052cf6d59dfa2d7e75afd29a7776168c477fe9b7",
+            "2a1a05e039a0b72ed353d389b2e8b11e21008f4a",
+            "3ce68b25c38f0c548c39889f92d0801c31f6e098",
+            "44bfb4bb78e3829677abaeed6af9c101370c2160",
+            "70bcf148f3859424a7f30e43c127fa9ba4d4d1f7",
+            "72e90ab83f9bdd43646f766b92835138a3dca550",
+            "745b7a5ad6f0b526d791c68b169758b0c0ce586f",
+            "7fb4c433f6ce3c077ebd50c8121ab7f2386ca68a",
+            "b04d6374ab622e865b64e89a88945dee88368d47",
+            "c9de300387720a6e0b1141eb1e194ee1b63b5830",
+            "deba96224e0f0ba0a12b4eda81f8d17a09737729",
+            "df1d1edb8360bff9f8d5d16de21612ecd592ecb0"
+          ],
+          "aio_entry": {
+            "name": "aio",
+            "role": "dep",
+            "source": {
+              "kind": "git",
+              "url": "https://github.com/AFK-surf/pion-native.git",
+              "rev": "c9de300387720a6e0b1141eb1e194ee1b63b5830",
+              "subdir": "packages/aio"
+            },
+            "tree_sha256": "b04d6374ab622e865b64e89a88945dee88368d47017204be22252eaeea7f2359"
+          },
+          "text_sha256": "55102873b4e6da19a0e3505ecee23b1da78edc4346e518683744b7da8cd29dc8"
+        }
+      },
+      "raft_log": {
+        "app": "raft_log",
+        "binary": "work/w9_bins/v0158/raft_log",
+        "stripped": "work/w9_bins/v0158/raft_log.stripped",
+        "bytes": 287072,
+        "stripped_bytes": 250936,
+        "sha256": "145af82ea4591c631fe079193873f9125bcba46c7f8851be0ae1fe4dee07be97",
+        "stripped_sha256": "5dbe9934a2fae2a5db6b762e6c3f791b61978de7b9a17fe8c2a8f38406bdbe95",
+        "pion_prov": {
+          "present": true,
+          "bytes": 1265,
+          "aio_revs": [
+            "c9de300387720a6e0b1141eb1e194ee1b63b5830"
+          ],
+          "aio_source_kinds": [
+            "git"
+          ],
+          "all_revs": [
+            "052cf6d59dfa2d7e75afd29a7776168c477fe9b7",
+            "2a1a05e039a0b72ed353d389b2e8b11e21008f4a",
+            "4a336c9d569565907abe8d43604e5edd4d55a2c8",
+            "70bcf148f3859424a7f30e43c127fa9ba4d4d1f7",
+            "7fb4c433f6ce3c077ebd50c8121ab7f2386ca68a",
+            "b04d6374ab622e865b64e89a88945dee88368d47",
+            "c63a71c5468ab8858bb107c541b3a1fc0304cbf1",
+            "c9de300387720a6e0b1141eb1e194ee1b63b5830",
+            "deba96224e0f0ba0a12b4eda81f8d17a09737729",
+            "df1d1edb8360bff9f8d5d16de21612ecd592ecb0"
+          ],
+          "aio_entry": {
+            "name": "aio",
+            "role": "dep",
+            "source": {
+              "kind": "git",
+              "url": "https://github.com/AFK-surf/pion-native.git",
+              "rev": "c9de300387720a6e0b1141eb1e194ee1b63b5830",
+              "subdir": "packages/aio"
+            },
+            "tree_sha256": "b04d6374ab622e865b64e89a88945dee88368d47017204be22252eaeea7f2359"
+          },
+          "text_sha256": "c16b525e086b3bda185f401d57a6d6974e8289207977cac801eb7bebebe8239f"
+        }
+      },
+      "pubsub_mesh": {
+        "app": "pubsub_mesh",
+        "binary": "work/w9_bins/v0158/pubsub_mesh",
+        "stripped": "work/w9_bins/v0158/pubsub_mesh.stripped",
+        "bytes": 283368,
+        "stripped_bytes": 246816,
+        "sha256": "6f795ed3a372e6cd292850c29dd6da69cbb19cb96d77d6757a307b4a968bdd4c",
+        "stripped_sha256": "c5b57ffeef90161c82d7ef1d7e5a8fb64664403fe9f620aae5841e5d170d9ca2",
+        "pion_prov": {
+          "present": true,
+          "bytes": 1268,
+          "aio_revs": [
+            "c9de300387720a6e0b1141eb1e194ee1b63b5830"
+          ],
+          "aio_source_kinds": [
+            "git"
+          ],
+          "all_revs": [
+            "052cf6d59dfa2d7e75afd29a7776168c477fe9b7",
+            "2a1a05e039a0b72ed353d389b2e8b11e21008f4a",
+            "6dfaf908b39c51fe405fa146ae3fa6e4283d29de",
+            "70bcf148f3859424a7f30e43c127fa9ba4d4d1f7",
+            "7fb4c433f6ce3c077ebd50c8121ab7f2386ca68a",
+            "946a7ea4d0f3d2f00bcb176aaeb3c8d4682c7683",
+            "b04d6374ab622e865b64e89a88945dee88368d47",
+            "c9de300387720a6e0b1141eb1e194ee1b63b5830",
+            "deba96224e0f0ba0a12b4eda81f8d17a09737729",
+            "df1d1edb8360bff9f8d5d16de21612ecd592ecb0"
+          ],
+          "aio_entry": {
+            "name": "aio",
+            "role": "dep",
+            "source": {
+              "kind": "git",
+              "url": "https://github.com/AFK-surf/pion-native.git",
+              "rev": "c9de300387720a6e0b1141eb1e194ee1b63b5830",
+              "subdir": "packages/aio"
+            },
+            "tree_sha256": "b04d6374ab622e865b64e89a88945dee88368d47017204be22252eaeea7f2359"
+          },
+          "text_sha256": "cbb132be95d2ba73e34a0e98b0e2627273efe2d0bc3fef3810b0c85d7b6637be"
+        }
+      },
+      "kv_cluster": {
+        "app": "kv_cluster",
+        "binary": "work/w9_bins/v0158/kv_cluster",
+        "stripped": "work/w9_bins/v0158/kv_cluster.stripped",
+        "bytes": 287816,
+        "stripped_bytes": 251008,
+        "sha256": "8d2494edfeac51c497ed8b9e5e80109a638f04affb5497a4c7627926cadc75b2",
+        "stripped_sha256": "a93d0a4efa41a37d2b2d8c4fcc2d4c3bda8998b405e470bc45dfe6d1f4d89c03",
+        "pion_prov": {
+          "present": true,
+          "bytes": 1267,
+          "aio_revs": [
+            "c9de300387720a6e0b1141eb1e194ee1b63b5830"
+          ],
+          "aio_source_kinds": [
+            "git"
+          ],
+          "all_revs": [
+            "052cf6d59dfa2d7e75afd29a7776168c477fe9b7",
+            "2380d3d6e343d3a872211f27e903b176fe296a16",
+            "2a1a05e039a0b72ed353d389b2e8b11e21008f4a",
+            "45d445a608c2578506c275835d63a2c65d43eda8",
+            "70bcf148f3859424a7f30e43c127fa9ba4d4d1f7",
+            "7fb4c433f6ce3c077ebd50c8121ab7f2386ca68a",
+            "b04d6374ab622e865b64e89a88945dee88368d47",
+            "c9de300387720a6e0b1141eb1e194ee1b63b5830",
+            "deba96224e0f0ba0a12b4eda81f8d17a09737729",
+            "df1d1edb8360bff9f8d5d16de21612ecd592ecb0"
+          ],
+          "aio_entry": {
+            "name": "aio",
+            "role": "dep",
+            "source": {
+              "kind": "git",
+              "url": "https://github.com/AFK-surf/pion-native.git",
+              "rev": "c9de300387720a6e0b1141eb1e194ee1b63b5830",
+              "subdir": "packages/aio"
+            },
+            "tree_sha256": "b04d6374ab622e865b64e89a88945dee88368d47017204be22252eaeea7f2359"
+          },
+          "text_sha256": "bcb82f12ad5a0da44852cf635d9f141468fce48ad104d6900a1271c24c367459"
+        }
+      }
+    }
+  },
+  "pr16": {
+    "gateway_mesh": {
+      "app": "gateway_mesh",
+      "binary": "work/w15_bins/pr16/gateway_mesh",
+      "stripped": "work/w15_bins/pr16/gateway_mesh.stripped",
+      "bytes": 326760,
+      "stripped_bytes": 284152,
+      "bytes_delta_vs_v0158": 4856,
+      "stripped_delta_vs_v0158": 4232,
+      "sha256": "75d90431e83171814a062a282b7a6fae099a274444cd4565cb632f2cca935011",
+      "stripped_sha256": "e8304349f80294bad7748243c5edbc7379f89b2d66baed20bb0369c79704827f",
+      "build_ms": 15.9,
+      "pion_prov": {
+        "present": true,
+        "bytes": 1647,
+        "aio_revs": [
+          "f267459a8c0614c51eed29349f9b62ad76a40afb"
+        ],
+        "aio_source_kinds": [
+          "git"
+        ],
+        "all_revs": [
+          "052cf6d59dfa2d7e75afd29a7776168c477fe9b7",
+          "10c8596d85435b89ec64048e9ca98dd123a23bca",
+          "2a1a05e039a0b72ed353d389b2e8b11e21008f4a",
+          "3ce68b25c38f0c548c39889f92d0801c31f6e098",
+          "44bfb4bb78e3829677abaeed6af9c101370c2160",
+          "4b4e785e2979dcba38938982e2e83e6777063be2",
+          "4de4eb9739473b304ec996806d6134fe35fd709b",
+          "66106b51b9b32d9b663ca2366503bb55feb7d69f",
+          "7fb4c433f6ce3c077ebd50c8121ab7f2386ca68a",
+          "9fd90fc31ace95b41b9c7ec5e734fd696b29e1f4",
+          "deba96224e0f0ba0a12b4eda81f8d17a09737729",
+          "df1d1edb8360bff9f8d5d16de21612ecd592ecb0",
+          "f267459a8c0614c51eed29349f9b62ad76a40afb"
+        ],
+        "aio_entry": {
+          "name": "aio",
+          "role": "dep",
+          "source": {
+            "kind": "git",
+            "url": "https://github.com/AFK-surf/pion-native.git",
+            "rev": "f267459a8c0614c51eed29349f9b62ad76a40afb",
+            "subdir": "packages/aio"
+          },
+          "tree_sha256": "4b4e785e2979dcba38938982e2e83e6777063be20eb0a81b6a8689aca81135ab"
+        },
+        "text_sha256": "12ee777de01c940dbcaae429cbc60d8d9798df8096340151974de267222ab3b7"
+      }
+    },
+    "raft_log": {
+      "app": "raft_log",
+      "binary": "work/w15_bins/pr16/raft_log",
+      "stripped": "work/w15_bins/pr16/raft_log.stripped",
+      "bytes": 287560,
+      "stripped_bytes": 251072,
+      "bytes_delta_vs_v0158": 488,
+      "stripped_delta_vs_v0158": 136,
+      "sha256": "a4e99f9a882f66519366e1c5a7104ecde20a074ad87bfb6c3909ea442975c2e0",
+      "stripped_sha256": "dee64481a8e4d02764eec84d428bcedc691266c513ba5d62277e6987181f3de6",
+      "build_ms": 14.2,
+      "pion_prov": {
+        "present": true,
+        "bytes": 1395,
+        "aio_revs": [
+          "f267459a8c0614c51eed29349f9b62ad76a40afb"
+        ],
+        "aio_source_kinds": [
+          "git"
+        ],
+        "all_revs": [
+          "03313eff1c818e7a24d4507c80bafab1b573b5e5",
+          "052cf6d59dfa2d7e75afd29a7776168c477fe9b7",
+          "2a1a05e039a0b72ed353d389b2e8b11e21008f4a",
+          "4b4e785e2979dcba38938982e2e83e6777063be2",
+          "66106b51b9b32d9b663ca2366503bb55feb7d69f",
+          "7fb4c433f6ce3c077ebd50c8121ab7f2386ca68a",
+          "919331d86d7b35f051ab2a92336cb20496097c91",
+          "9fd90fc31ace95b41b9c7ec5e734fd696b29e1f4",
+          "deba96224e0f0ba0a12b4eda81f8d17a09737729",
+          "df1d1edb8360bff9f8d5d16de21612ecd592ecb0",
+          "f267459a8c0614c51eed29349f9b62ad76a40afb"
+        ],
+        "aio_entry": {
+          "name": "aio",
+          "role": "dep",
+          "source": {
+            "kind": "git",
+            "url": "https://github.com/AFK-surf/pion-native.git",
+            "rev": "f267459a8c0614c51eed29349f9b62ad76a40afb",
+            "subdir": "packages/aio"
+          },
+          "tree_sha256": "4b4e785e2979dcba38938982e2e83e6777063be20eb0a81b6a8689aca81135ab"
+        },
+        "text_sha256": "eef9d98795c25b38a22df6825f01a2a2ec6ef07e6d6d19dd32106b87aa1c2584"
+      }
+    },
+    "pubsub_mesh": {
+      "app": "pubsub_mesh",
+      "binary": "work/w15_bins/pr16/pubsub_mesh",
+      "stripped": "work/w15_bins/pr16/pubsub_mesh.stripped",
+      "bytes": 287944,
+      "stripped_bytes": 251040,
+      "bytes_delta_vs_v0158": 4576,
+      "stripped_delta_vs_v0158": 4224,
+      "sha256": "7e31f35b2f8ba7d35192aa6d197ad8c249c8378d33b66e54775f906a7862c09c",
+      "stripped_sha256": "e70a0859c76d43457d67cc7a2dda1e319b1b15edeee254cb5b31cf4595222a2f",
+      "build_ms": 16.3,
+      "pion_prov": {
+        "present": true,
+        "bytes": 1401,
+        "aio_revs": [
+          "f267459a8c0614c51eed29349f9b62ad76a40afb"
+        ],
+        "aio_source_kinds": [
+          "git"
+        ],
+        "all_revs": [
+          "052cf6d59dfa2d7e75afd29a7776168c477fe9b7",
+          "2a1a05e039a0b72ed353d389b2e8b11e21008f4a",
+          "4b4e785e2979dcba38938982e2e83e6777063be2",
+          "66106b51b9b32d9b663ca2366503bb55feb7d69f",
+          "7fb4c433f6ce3c077ebd50c8121ab7f2386ca68a",
+          "9fd90fc31ace95b41b9c7ec5e734fd696b29e1f4",
+          "ad30b49ab8ca9b08540b14544fba8660203aec50",
+          "deba96224e0f0ba0a12b4eda81f8d17a09737729",
+          "df1d1edb8360bff9f8d5d16de21612ecd592ecb0",
+          "f267459a8c0614c51eed29349f9b62ad76a40afb",
+          "fa6719651df4c7002a1d215c5199790a3cff4805"
+        ],
+        "aio_entry": {
+          "name": "aio",
+          "role": "dep",
+          "source": {
+            "kind": "git",
+            "url": "https://github.com/AFK-surf/pion-native.git",
+            "rev": "f267459a8c0614c51eed29349f9b62ad76a40afb",
+            "subdir": "packages/aio"
+          },
+          "tree_sha256": "4b4e785e2979dcba38938982e2e83e6777063be20eb0a81b6a8689aca81135ab"
+        },
+        "text_sha256": "b5f2bec2a1d03ad1ddbbcae7655c4f17f7b28b29d6e52bfeca2f5b138aaaf05b"
+      }
+    },
+    "kv_cluster": {
+      "app": "kv_cluster",
+      "binary": "work/w15_bins/pr16/kv_cluster",
+      "stripped": "work/w15_bins/pr16/kv_cluster.stripped",
+      "bytes": 292392,
+      "stripped_bytes": 255232,
+      "bytes_delta_vs_v0158": 4576,
+      "stripped_delta_vs_v0158": 4224,
+      "sha256": "cd472919bb54120c169239e0e9913ec5a6198a29e952b336af62fc134526482e",
+      "stripped_sha256": "76fb97427f788a48c89264ea85d75a8a94bf0a7d942a61dcc4e6360c691327a1",
+      "build_ms": 15.6,
+      "pion_prov": {
+        "present": true,
+        "bytes": 1399,
+        "aio_revs": [
+          "f267459a8c0614c51eed29349f9b62ad76a40afb"
+        ],
+        "aio_source_kinds": [
+          "git"
+        ],
+        "all_revs": [
+          "052cf6d59dfa2d7e75afd29a7776168c477fe9b7",
+          "2a1a05e039a0b72ed353d389b2e8b11e21008f4a",
+          "3844de2c9c92a00f34d9b0fe0da333583536233d",
+          "4b4e785e2979dcba38938982e2e83e6777063be2",
+          "66106b51b9b32d9b663ca2366503bb55feb7d69f",
+          "7fb4c433f6ce3c077ebd50c8121ab7f2386ca68a",
+          "9fd90fc31ace95b41b9c7ec5e734fd696b29e1f4",
+          "b408207fff8ec6d5e0e3037846a1fb0a8083458b",
+          "deba96224e0f0ba0a12b4eda81f8d17a09737729",
+          "df1d1edb8360bff9f8d5d16de21612ecd592ecb0",
+          "f267459a8c0614c51eed29349f9b62ad76a40afb"
+        ],
+        "aio_entry": {
+          "name": "aio",
+          "role": "dep",
+          "source": {
+            "kind": "git",
+            "url": "https://github.com/AFK-surf/pion-native.git",
+            "rev": "f267459a8c0614c51eed29349f9b62ad76a40afb",
+            "subdir": "packages/aio"
+          },
+          "tree_sha256": "4b4e785e2979dcba38938982e2e83e6777063be20eb0a81b6a8689aca81135ab"
+        },
+        "text_sha256": "696342fbb6070da9bc1c8b69bab94f0b8c5b65f975a53452c36c02148a1ef7c3"
+      }
+    }
+  },
+  "checks": {
+    "pionc_tests": {
+      "raft_log": {
+        "ok": true,
+        "total": 2,
+        "passed": 2,
+        "failed": 0,
+        "deps_skipped": 1,
+        "packages": [
+          "raft_log"
+        ],
+        "tests": [
+          {
+            "pkg": "raft_log",
+            "name": "FrameChunk 129x9000B dequeues 64/64/1 with 19-chunk compaction",
+            "ok": true
+          },
+          {
+            "pkg": "raft_log",
+            "name": "FrameChunk empty reuse and oversized chunk release to 16 KiB",
+            "ok": true
+          }
+        ]
+      },
+      "kv_cluster": {
+        "ok": true,
+        "total": 3,
+        "passed": 3,
+        "failed": 0,
+        "deps_skipped": 1,
+        "packages": [
+          "kv_cluster"
+        ],
+        "tests": [
+          {
+            "pkg": "kv_cluster",
+            "name": "shutdown_shards_bounded runs under low tasks and stays timer-bounded",
+            "ok": true
+          },
+          {
+            "pkg": "kv_cluster",
+            "name": "shutdown_shards_bounded sends Q to all shards before waiting under low tasks",
+            "ok": true
+          },
+          {
+            "pkg": "kv_cluster",
+            "name": "shutdown_shards_bounded returns false immediately when timer start fails",
+            "ok": true
+          }
+        ]
+      }
+    },
+    "verify_py": {
+      "rc": 0,
+      "elapsed_s": 24.24,
+      "tail": [
+        "pion_aio 256 pipelined WORK replies on one backend link OK",
+        "pion_aio check_every=0 gateway count, signature and digests OK",
+        "pion_aio PION_AIO_IN_SCHED=1 OK (idle_threads=2, rings=1 info='role=backend backend=fibers cores=4 check_every=0 reason=')",
+        "pion_aio 256 pipelined WORK replies on one backend link OK",
+        "pion_aio check_every=32768 gateway count, signature and digests OK",
+        "pion_aio 256 pipelined WORK replies on one backend link OK",
+        "pion_aio check_every=65536 gateway count, signature and digests OK",
+        "pion_aio 256 pipelined WORK replies on one backend link OK",
+        "pion_aio check_every=262144 gateway count, signature and digests OK",
+        "pion_aio 256 pipelined WORK replies on one backend link OK",
+        "pion_aio check_every=524288 gateway count, signature and digests OK",
+        "pion_aio 64 multiplexed GETs, reversed replies across 4/4 active links OK (dist=[17, 16, 18, 13])",
+        "pion_aio W=2 parallel fan-out, delayed ACK, wrong ACK and concurrent /shutdown (0.000s) OK",
+        "pion_aio kv_cluster 1-lane deterministic PUT-EOF & /shutdown (502, no BYE, rebindable) OK",
+        "pion_aio kv_cluster 1-lane silent-shard /shutdown bounded timeout OK (2.01s, 502, no BYE, rebindable)",
+        "pion_aio deterministic abort drain (reply-first & abort-first) and slot reuse OK",
+        "pion_aio fragmented TCP lines (P0), shard flush-on-error & strict ops (P1-4) OK",
+        "pion_aio overflow/wrap ACKs, fragmented RPC reply, backend WORK guards & auth flush-on-error OK",
+        "pion_aio 256 pipelined WORK replies on one backend link OK",
+        "pion_aio 8170 B & 8192 B PUT bodies and mixed-case Content-Length OK"
+      ]
+    },
+    "quick_10": [
+      {
+        "scenario": "gateway_mesh",
+        "regime": "normal",
+        "rc": 0,
+        "elapsed_s": 0.34,
+        "errors": 0,
+        "rings": {
+          "auth": 4,
+          "backend0": 1,
+          "backend1": 1,
+          "gateway": 4
+        },
+        "banners": {
+          "auth": "role=auth backend=fibers cores=4 lanes=4 check_every=0 reason=",
+          "backend0": "role=backend backend=fibers io_cores=1 compute_workers=4 check_every=0 mode=pool reason=",
+          "backend1": "role=backend backend=fibers io_cores=1 compute_workers=4 check_every=0 mode=pool reason=",
+          "gateway": "role=gateway backend=fibers cores=4 lanes=4 check_every=0 reason="
+        }
+      },
+      {
+        "scenario": "gateway_mesh",
+        "regime": "oversub4c",
+        "rc": 0,
+        "elapsed_s": 0.68,
+        "errors": 0,
+        "rings": {
+          "auth": 4,
+          "backend0": 1,
+          "backend1": 1,
+          "gateway": 4
+        },
+        "banners": {
+          "auth": "role=auth backend=fibers cores=4 lanes=4 check_every=0 reason=",
+          "backend0": "role=backend backend=fibers io_cores=1 compute_workers=4 check_every=0 mode=pool reason=",
+          "backend1": "role=backend backend=fibers io_cores=1 compute_workers=4 check_every=0 mode=pool reason=",
+          "gateway": "role=gateway backend=fibers cores=4 lanes=4 check_every=0 reason="
+        }
+      },
+      {
+        "scenario": "gateway_mesh_hol",
+        "regime": "normal",
+        "rc": 0,
+        "elapsed_s": 0.51,
+        "errors": 0,
+        "rings": {
+          "auth": 4,
+          "backend0": 1,
+          "backend1": 1,
+          "gateway": 4
+        },
+        "banners": {
+          "auth": "role=auth backend=fibers cores=4 lanes=4 check_every=0 reason=",
+          "backend0": "role=backend backend=fibers io_cores=1 compute_workers=4 check_every=0 mode=pool reason=",
+          "backend1": "role=backend backend=fibers io_cores=1 compute_workers=4 check_every=0 mode=pool reason=",
+          "gateway": "role=gateway backend=fibers cores=4 lanes=4 check_every=0 reason="
+        }
+      },
+      {
+        "scenario": "gateway_mesh_hol",
+        "regime": "oversub4c",
+        "rc": 0,
+        "elapsed_s": 0.78,
+        "errors": 0,
+        "rings": {
+          "auth": 4,
+          "backend0": 1,
+          "backend1": 1,
+          "gateway": 4
+        },
+        "banners": {
+          "auth": "role=auth backend=fibers cores=4 lanes=4 check_every=0 reason=",
+          "backend0": "role=backend backend=fibers io_cores=1 compute_workers=4 check_every=0 mode=pool reason=",
+          "backend1": "role=backend backend=fibers io_cores=1 compute_workers=4 check_every=0 mode=pool reason=",
+          "gateway": "role=gateway backend=fibers cores=4 lanes=4 check_every=0 reason="
+        }
+      },
+      {
+        "scenario": "raft_log",
+        "regime": "normal",
+        "rc": 0,
+        "elapsed_s": 0.35,
+        "errors": 0,
+        "rings": {
+          "follower1": 1,
+          "follower2": 1,
+          "leader": 3
+        },
+        "banners": {
+          "follower1": "role=follower backend=fibers cores=1 check_every=0 reason=",
+          "follower2": "role=follower backend=fibers cores=1 check_every=0 reason=",
+          "leader": "role=leader backend=fibers cores=3 check_every=0 reason="
+        }
+      },
+      {
+        "scenario": "raft_log",
+        "regime": "oversub4c",
+        "rc": 0,
+        "elapsed_s": 1.08,
+        "errors": 0,
+        "rings": {
+          "follower1": 1,
+          "follower2": 1,
+          "leader": 3
+        },
+        "banners": {
+          "follower1": "role=follower backend=fibers cores=1 check_every=0 reason=",
+          "follower2": "role=follower backend=fibers cores=1 check_every=0 reason=",
+          "leader": "role=leader backend=fibers cores=3 check_every=0 reason="
+        }
+      },
+      {
+        "scenario": "pubsub_mesh",
+        "regime": "normal",
+        "rc": 0,
+        "elapsed_s": 0.43,
+        "errors": 0,
+        "rings": {
+          "broker0": 3,
+          "broker1": 3,
+          "broker2": 3
+        },
+        "banners": {
+          "broker0": "role=broker backend=fibers cores=4 check_every=0 reason=",
+          "broker1": "role=broker backend=fibers cores=4 check_every=0 reason=",
+          "broker2": "role=broker backend=fibers cores=4 check_every=0 reason="
+        }
+      },
+      {
+        "scenario": "pubsub_mesh",
+        "regime": "oversub4c",
+        "rc": 0,
+        "elapsed_s": 0.89,
+        "errors": 0,
+        "rings": {
+          "broker0": 3,
+          "broker1": 3,
+          "broker2": 3
+        },
+        "banners": {
+          "broker0": "role=broker backend=fibers cores=4 check_every=0 reason=",
+          "broker1": "role=broker backend=fibers cores=4 check_every=0 reason=",
+          "broker2": "role=broker backend=fibers cores=4 check_every=0 reason="
+        }
+      },
+      {
+        "scenario": "kv_cluster",
+        "regime": "normal",
+        "rc": 0,
+        "elapsed_s": 0.48,
+        "errors": 0,
+        "rings": {
+          "shard0": 4,
+          "shard1": 4,
+          "shard2": 4,
+          "coord": 4
+        },
+        "banners": {
+          "shard0": "role=shard backend=fibers cores=4 lanes=4 check_every=0 reason=",
+          "shard1": "role=shard backend=fibers cores=4 lanes=4 check_every=0 reason=",
+          "shard2": "role=shard backend=fibers cores=4 lanes=4 check_every=0 reason=",
+          "coord": "role=coord backend=fibers cores=4 lanes=4 check_every=0 reason="
+        }
+      },
+      {
+        "scenario": "kv_cluster",
+        "regime": "oversub4c",
+        "rc": 0,
+        "elapsed_s": 0.92,
+        "errors": 0,
+        "rings": {
+          "shard0": 4,
+          "shard1": 4,
+          "shard2": 4,
+          "coord": 4
+        },
+        "banners": {
+          "shard0": "role=shard backend=fibers cores=4 lanes=4 check_every=0 reason=",
+          "shard1": "role=shard backend=fibers cores=4 lanes=4 check_every=0 reason=",
+          "shard2": "role=shard backend=fibers cores=4 lanes=4 check_every=0 reason=",
+          "coord": "role=coord backend=fibers cores=4 lanes=4 check_every=0 reason="
+        }
+      }
+    ]
+  },
+  "benchmark_hosts": {
+    "main_10cell_and_w15_2b_and_w15_3_bisect": "linux-x86_64-7745hx (16T, Linux 6.12.122+deb13-amd64, 20 GiB RAM)",
+    "isolated_kv_replication_not_in_main_table": "linux-x86_64-8845hs (16T, Linux 6.12.122+deb13-amd64, 21 GiB RAM)",
+    "build_and_gate_host": "linux-x86_64-build"
+  },
+  "archive_note": "16 JSONL files = 1,200 rows (840 main 10-cell + 120 w15_2b kv replication + 120 w15_3 3-way bisect + 120 isolated 8845hs kv replication)."
+}
