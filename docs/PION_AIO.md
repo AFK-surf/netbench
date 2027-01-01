@@ -6,6 +6,10 @@
 > * **`Q1` (`aio v0.15.8` `c9de3003` vs `base` `b344d375`) — PASS (10/10 cells after preset doubling of the 2 initially hitting cells).** Bumped in `impl/pion_aio/{wire,kv_cluster,pubsub_mesh,raft_log,gateway_mesh}/{pion.toml,pion.lock}` and whitelisted in `impl/pion_aio/bench_slice8.py`.
 > * **`Q2` (`gw_auth_c4`) — FAIL (excluded).** `n=60` vs `pion`: `-2.88% [-8.56%, +2.00%]` (`25/60`); merged `n=120` vs `pion`: `-4.21% [-7.38%, -1.23%]` (`44/120`, entire 95% CI `< 0%`).
 > * **`Q3` (`pubsub_both_try`) — FAIL (excluded).** `normal` vs `base`: `del/s -19.66% [-29.78%, -4.80%]`, `cpu +21.50% [+14.86%, +27.05%]`; `oversub4c` vs `base`: `p50 +24.13%`, `p95 +26.64%`, `p99 +20.36%`, `remote_p99 +21.03%` (all 95% CIs wholly `> 0%`).
+> * **`v0158` vs hand-written `pion`, same rounds (self-chosen `-5%` throughput line): 5 met / 3 undecided / 2 missed.** Met = CI lower bound `>= -5%`; undecided = median `>= -5%` but lower bound below it; missed = median `< -5%`.
+>   * Missed: `gateway_mesh/normal` `-8.05% [-11.10%, -5.54%]` (`35/120`; `fp95` `2.25` vs `1.55 ms`, `+45.5% [+37.0%, +60.6%]`; `fp99` `11.62` vs `8.86 ms`, `+29.1% [+11.7%, +47.1%]`; `hp99` `12.54` vs `11.91 ms`, `+10.5% [+0.2%, +20.8%]`) and `raft_log/oversub4c` `-16.29% [-18.16%, -10.15%]` (`5/40`; `p95` `3.33` vs `2.05 ms`, `+62.3% [+28.0%, +86.3%]`; `p99` `6.28` vs `5.21 ms`, `+18.3% [+12.3%, +32.5%]`).
+>   * Undecided: `raft_log/normal`, `pubsub_mesh/oversub4c`, `gateway_mesh_hol/normal`.
+>   * The old pin measured in the same rounds is also `-7.66% [-10.57%, -4.39%]` on `gateway_mesh/normal`, so the bump did not cause the miss. `Q1 PASS` means "not measurably worse than the old pin", not "on par with `pion`".
 > * **Size & CPU transparency (`v0158` vs `base`):** `kv_cluster`, `pubsub_mesh`, `raft_log` stripped **`+0 B`**; `gateway_mesh` stripped **`+4,096 B`** (`275,824 -> 279,920 B`). `pubsub_mesh/normal` `cpu_s` rose **`+4.37% [+0.76%, +10.22%]`** (`0.856` vs `0.844 s`, informational; throughput CI straddles `0`).
 > * **Note on `raft_log / oversub4c`:** On Linux `6.12`, no known application-layer approach closes the remaining gap vs hand-written `pion` (`-16.29% [-18.16%, -10.15%]`, `5/40` wins). This is **not** claimed as a physical ceiling; the upstream short-timeslice scheduling approach only applies on Linux `7.1+`.
 > * **Load transparency:** In `normal`, `12` rows had `cpu_after >= 25%` (including `b3_pubsub_normal_40` `pair_id=10` `v0158` `100.0%` and `pion` `99.69%`), all retained unaltered. In `oversub4c`, `cpu_after` includes the 4 pinned CPU burners during/near teardown.
@@ -36,6 +40,23 @@
 | `kv_cluster` `normal` | 20 | 292,687.6 | `+3.57% [-3.58%, +19.20%]` (`12/20`) | `+29.87% [+18.93%, +48.08%]` (`19/20`) | `p95 -28.42% [-54.95%, -8.45%]`, `p99 -0.58%`, `cpu -2.42%` | `+0 B` |
 | `kv_cluster` `oversub4c` | 20 | 165,683.2 | `-1.05% [-5.80%, +8.79%]` (`9/20`) | `+38.26% [+16.21%, +46.43%]` (`19/20`) | `p99 +1.72%`, `cpu +1.46%` | `+0 B` |
 
+**`v0158` vs hand-written `pion` — latency (`P50` / `P95` / `P99`, ms; `fast` requests for `gateway_mesh` / `gateway_mesh_hol`) and total CPU (same rounds, 20k bootstrap 95% CI, seed `20261231`; **bold** = entire 95% CI wholly slower than `pion`):**
+
+| Scenario / regime | n | `P50` `v0158`/`pion` (ms) | `P95` `v0158`/`pion` (ms) | `P99` `v0158`/`pion` (ms) | Total CPU Δ vs `pion` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `kv_cluster` `normal` | 20 | 0.39 / 0.59 | 0.99 / 2.28 | 17.05 / 15.67 | `-28.2%` |
+| `kv_cluster` `oversub4c` | 20 | 0.77 / 1.20 | 5.36 / 5.95 | 8.47 / 9.73 | `-25.8%` |
+| `pubsub_mesh` `normal` | 40 | **2.24 / 1.70 (`+45.6%`)** | 23.58 / 26.31 | 32.89 / 39.95 | `-24.3%` |
+| `pubsub_mesh` `oversub4c` | 40 | **3.42 / 2.32 (`+50.8%`)** | **15.60 / 10.98 (`+44.8%`)** | **23.43 / 18.55 (`+24.9%`)** | `-0.7%` (tied) |
+| `raft_log` `normal` | 60 | **0.19 / 0.16 (`+24.7%`)** | **0.33 / 0.27 (`+29.3%`)** | 0.95 / 1.08 | `-25.0%` |
+| `raft_log` `oversub4c` | 40 | 0.52 / 0.50 | **3.33 / 2.05 (`+62.3%`)** | **6.28 / 5.21 (`+18.3%`)** | `-13.4%` |
+| `gateway_mesh` `normal` | 120 | 0.34 / 0.45 | **2.25 / 1.55 (`+45.5%`)** | **11.62 / 8.86 (`+29.1%`)** | `-6.4%` |
+| `gateway_mesh` `oversub4c` | 20 | 1.61 / 1.92 | 6.39 / 6.77 | 8.92 / 9.53 | `-13.1%` |
+| `gateway_mesh_hol` `normal` | 40 | 1.69 / 1.62 | 7.33 / 6.88 | 15.09 / 15.17 | `-0.2%` (tied) |
+| `gateway_mesh_hol` `oversub4c` | 20 | **6.30 / 5.99 (`+6.0%`)** | 15.97 / 17.45 | 20.18 / 23.12 | `-1.5%` |
+
+Five additional latency metrics outside the columns above also have 95% CIs wholly slower than `pion`: `pubsub_mesh/normal` `remote_p50` (`+33.1%`), `pubsub_mesh/oversub4c` `remote_p50` (`+39.2%`) and `remote_p99` (`+28.8%`), `gateway_mesh/normal` `heavy_p99` (`+10.5%`), and `gateway_mesh_hol/oversub4c` `heavy_p50` (`+7.5%`). Across all `42` tracked latency metrics, `v0158` is **16 wholly slower / 14 wholly faster / 12 tied** vs `pion` (same-round old pin `base`: **15 wholly slower / 9 wholly faster / 18 tied**).
+
 **Rejected Wave 7 candidates (`Q2` / `Q3`):**
 * `Q2` `gw_auth_c4` (`gateway_mesh/normal`): init `n=60` vs `pion` `-2.88% [-8.56%, +2.00%]` (`25/60`), ext `n=60` vs `pion` `-5.95% [-8.53%, -1.88%]` (`19/60`), merged `n=120` vs `pion` **`-4.21% [-7.38%, -1.23%]` (`44/120`)** → **FAIL**. (Vs `base` `n=120`: `+2.11% [-1.52%, +8.31%]`, `fp95 -8.73% [-16.60%, -2.48%]`, `fp99 -1.87%`, `hp99 -1.12%`.)
 * `Q3` `pubsub_both_try` (`pubsub_mesh`): `normal` `n=40` vs `base` **`del/s -19.66% [-29.78%, -4.80%]` (`10/40`), `cpu +21.50% [+14.86%, +27.05%]`**; `oversub4c` `n=40` vs `base` `del/s +3.70% [-1.36%, +12.96%]` but **`p50 +24.13% [+9.60%, +44.37%]`, `p95 +26.64% [+7.18%, +44.96%]`, `p99 +20.36% [+2.09%, +43.45%]`, `rem_p99 +21.03% [+1.21%, +47.90%]`** → **FAIL**.
@@ -45,7 +66,7 @@
 Archive: [docs/raw/pion_aio_slice8_wave6/](raw/pion_aio_slice8_wave6/) (9 JSONLs + `manifest_w6.json`).
 * **`raft_log` core curve (`oversub4c`, `w6b_curve_oversub` `n=10` + `w6b_c12_oversub` `n=10` + `w6b_c12_normal` `n=10`):**
   * `raft_c1` (`1` core): `normal` `-28.71%` paired vs `base` (`0/10`, `-29.78%` vs `pion`); `oversub4c` `+4.70%` vs `base` (`-11.63%` vs `pion`).
-  * `raft_c2` (`2` cores): `w6b_curve_oversub` `+8.29%` vs `base` (`-9.21%` vs `pion`), but `w6b_c2_final_oversub_20` (`n=20`) only `+1.10%` vs `base` (`-16.25%` vs `pion`, `1/20`) and `w6b_c2_final_normal_20` (`n=20`) `-5.66%` vs `base` (`+2.98%` vs `pion`).
+  * `raft_c2` (`2` cores): `w6b_curve_oversub` `+8.29%` vs `base` (`-9.21%` vs `pion`); `w6b_c12_normal` (`n=10`) `+13.95% [-5.70%, +21.26%]` vs `base` (`7/10`), later overturned by `w6b_c2_final_normal_20` (`n=20`) `-5.66%` vs `base` (`+2.98%` vs `pion`); `w6b_c2_final_oversub_20` (`n=20`) only `+1.10%` vs `base` (`-16.25%` vs `pion`, `1/20`).
   * `raft_c4` (`4` cores): `w6b_curve_oversub` `-6.72%` vs `base` (`-17.32%` vs `pion`); `w6b_main_oversub_partial33` (`n=6/7`) `-1.24%` vs `base` (`-15.38%` vs `pion`).
   * `raft_c6_diag` (`6` cores): `w6b_curve_oversub` `-8.42%` vs `base` (`-21.78%` vs `pion`).
   * Variants with `#1023` (`869ae6bf`) and/or `ack` tweak showed no consistent gain over `raft_base` (`raft_c2_1023`/`raft_c2_ack_1023` `oversub4c` `-12.28%`/`-12.96%` paired vs `pion`). All eliminated; `raft_log` stays at `cores=min(workers, 3)`.
@@ -53,11 +74,12 @@ Archive: [docs/raw/pion_aio_slice8_wave6/](raw/pion_aio_slice8_wave6/) (9 JSONLs
   * `w6a_gw_normal_10` (`n=10`): `gw_client_try` `-3.49%` paired vs `base` (`-10.55%` vs `pion`), `gw_be_1ch` `-6.23%` vs `base` (`-10.15%` vs `pion`), `gw_1023` `+1.07%` vs `base` (`-5.16%` vs `pion`), `gw_auth_c1` `+1.06%` vs `base` (`-4.07%` vs `pion`), `gw_auth_c4` `+2.53%` vs `base` (`-4.40%` vs `pion`; later failed Wave 7 `Q2`).
   * `w6a_gw_winners_20` (`n=20`): `gw_auth_c1` `-7.82%` paired vs `base` (`-6.61%` vs `pion`), `gw_auth_c1_1023` `-14.33%` vs `base` (`-14.67%` vs `pion`).
   * `w6a_c2_final_normal_20` (`n=20`): `gw_auth_c2` `-6.83%` vs `base` (`-5.67%` vs `pion`), `gw_auth_c2_1023` `-1.29%` vs `base` (`-4.99%` vs `pion`), `gw_1023` `+0.77%` vs `base` (`-3.21%` vs `pion`).
-  * None produced reproducible gains; all eliminated.
+  * No variant met the preset gate. `gw_auth_c4` lowered `fp95` vs `base` in all three batches (`-9.8%`, `-4.8%`, `-16.7%`; pooled n=130 `-9.2% [-13.7%, -2.5%]`) with no measured metric wholly worse, so it stays open for a re-test on `v0.15.8`. `#1023` ships through the `v0.15.8` bump; the others are eliminated.
+  * Note: the aborted `w6a_hol_normal_20` run (3 rows) is intentionally not archived.
 
 ## Daily-host (16-thread Linux reference host) `pubsub_mesh` 20-round latency comparison (PR #14 vs Wave 3 vs `pion`)
 
-Archive: [ab_pubsub_pr14_2027-01-01_pvg2.jsonl](raw/pion_aio_slice8_wave7/ab_pubsub_pr14_2027-01-01_pvg2.jsonl) (160 accepted rows) and [ab_pubsub_pr14_2027-01-01_pvg2.rejected.jsonl](raw/pion_aio_slice8_wave7/ab_pubsub_pr14_2027-01-01_pvg2.rejected.jsonl) (24 rejected rows).
+Archive: [ab_pubsub_pr14_2027-01-01_pvg2.jsonl](raw/pion_aio_slice8_wave7/ab_pubsub_pr14_2027-01-01_pvg2.jsonl) (160 accepted rows: 40 each of `aio-5cf386fb`, `aio-c869c113`, `pion-d5e2bb32`, and `go` reference) and [ab_pubsub_pr14_2027-01-01_pvg2.rejected.jsonl](raw/pion_aio_slice8_wave7/ab_pubsub_pr14_2027-01-01_pvg2.rejected.jsonl) (24 rejected rows: 6 `oversub4c` rounds). Rejection rule is purely load-based (external CPU `< 20%` before start and across the full round, `< 35%` per single run; no outcome filtering).
 
 | Regime | Variant | n | `del/s` med | `p50` / `p95` / `p99` (ms) | `rem p50` / `rem p99` (ms) | CPU s | RSS MiB | Paired vs Wave 3 (`aio-5cf386fb`) | Paired vs `pion-d5e2bb32` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
@@ -82,6 +104,8 @@ Full gate log: [verify_pr15.log](raw/pion_aio_slice8_wave7/verify_pr15.log) (`bu
 | `gateway_mesh` | 321,904 / 279,920 | 322,040 / **280,056** | `+136` / `+136 B` | `2ca2cd5aa8aa7ad3111e2d26f27ce3195202a4f69734530f8efa15948cf61e08` | `717584a42ad7c949de60c96169e978f05b0b5e17d8869c60e71907544151701e` | **6/6 code/data sections byte-identical** |
 
 The `+128 B` / `+136 B` difference on unchanged `pubsub_mesh`/`raft_log`/`gateway_mesh` is **solely** the embedded `pion-prov-v1` provenance record: Wave 7 built from a `.git`-less copy (`root.source: {"kind":"local"}`), whereas PR #15 built inside a git worktree (`root.source: {"kind":"git","url":"https://github.com/AFK-surf/netbench.git","rev":"4753e1996553eadc662760eaf15f7fe641f3cdb5","subdir":"impl/pion_aio/..."}`). All code/data sections, `layer1_sha256`, and package `tree_sha256` match Wave 7 `v0158` identically, and rebuilding the `.git`-less Wave 7 `pubsub_mesh` directory reproduces `6f795ed3...` / `c5b57ffe...` byte-for-byte.
+
+`verify_pr15.log` prints `raw_len: 0` because that check asked `objcopy -O binary` for `.note.pion.prov`. The section is named `.pion.prov` and is not loaded, so the tool silently wrote an empty file and the `layer1_sha256` / `tree_sha256` assertions never ran. Reading the `.pion.prov` sections directly (`1,268 -> 1,401`, `1,265 -> 1,395`, `1,513 -> 1,647 B`) shows that only the root package's `source` differs; all other fields are equal. The binaries were built before this tree was committed, so the recorded `rev` is the parent `4753e199`; rebuilding the merged commit gives different SHA-256s.
 
 ---
 
