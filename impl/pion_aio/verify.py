@@ -864,6 +864,76 @@ def verify_pool_backend():
             run_one.wait_and_rss([bnode, pnode], timeout=0.1)
 
 
+
+def verify_pool_work_ch_full(runtimes=("pion", "pion_aio")):
+    """Send more WORK than gateway_mesh backend work_ch (cap 4096) holds: 8 heavy jobs, then 4,300 light ones."""
+    import threading
+
+    targets = [rt for rt in runtimes if rt in ("pion", "pion_aio")]
+    if not targets:
+        return
+    heavy_n, light_n = 8, 4300
+    total = heavy_n + light_n
+    frames, expected = [], []
+    for rid in range(1, total + 1):
+        if rid <= heavy_n:
+            kind, iters = "H", 2000000
+        else:
+            kind, iters = "F", 1
+        frames.append(f"WORK {rid} {kind} {rid} {iters}\n".encode())
+        expected.append(f"WOK {rid} {work(rid, iters)}\n".encode())
+    payload = b"".join(frames)
+    want_sorted = sorted(expected)
+
+    for rt in targets:
+        t0 = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix=f"nb_pool_full_{rt}_") as tmp:
+            port, = run_one.alloc_ports(1)
+            ready = Path(tmp) / "b.ready"
+            args = ["backend", str(port), "4", str(ready)]
+            if rt == "pion_aio":
+                args.append("0")
+            node = run_one.spawn_node("backend", rt, "gateway_mesh", args, 4, Path(tmp))
+            try:
+                run_one.wait_file(ready, procs=[node[:2]])
+                with socket.create_connection(("127.0.0.1", port), timeout=15) as s:
+                    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    s.settimeout(20)
+                    received = []
+                    reader_err = []
+
+                    def _reader():
+                        try:
+                            with s.makefile("rb") as rf:
+                                for _ in range(total):
+                                    line = rf.readline()
+                                    if not line:
+                                        raise AssertionError(f"{rt}: EOF after {len(received)}/{total} WOK replies")
+                                    received.append(line)
+                        except BaseException as exc:  # noqa: BLE001
+                            reader_err.append(exc)
+
+                    rt_thread = threading.Thread(target=_reader, daemon=True)
+                    rt_thread.start()
+                    s.sendall(payload)
+                    rt_thread.join(timeout=25)
+                    if rt_thread.is_alive():
+                        raise AssertionError(f"{rt}: timed out waiting for {total} WOK replies ({len(received)} received)")
+                    if reader_err:
+                        raise reader_err[0]
+                    check(len(received), total)
+                    check(sorted(received), want_sorted)
+                    s.sendall(b"QUIT 777\n")
+                    with s.makefile("rb") as rf:
+                        check(rf.readline(), b"BYE 777\n")
+                        check(rf.read(), b"")
+                check(node[1].wait(timeout=10), 0)
+            finally:
+                run_one.wait_and_rss([node], timeout=0.1)
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        print(f"{rt} gateway_mesh pool work_ch overflow OK ({heavy_n} heavy + {light_n} light = {total} replies, "
+              f"QUIT->BYE rc=0, {elapsed_ms:.0f} ms)")
+
 def verify_insched_env():
     """Verify PION_AIO_IN_SCHED=1 restores the legacy cores=4 in-scheduler backend."""
     old = os.environ.get("PION_AIO_IN_SCHED")
@@ -2378,6 +2448,7 @@ if __name__ == "__main__":
     verify_daily_charts_validation()
     verify_bench_slice8_backend_mode_guard()
     verify_pool_backend()
+    verify_pool_work_ch_full(runtimes)
     verify_insched_env()
     for interval in (32768, 65536, 262144, 524288):
         verify_gateway("pion_aio", interval)
